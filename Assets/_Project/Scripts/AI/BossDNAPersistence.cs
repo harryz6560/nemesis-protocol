@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.IO.Compression;
-using System.Text;
 using UnityEngine;
 
 namespace NemesisProtocol.AI
@@ -14,11 +13,13 @@ namespace NemesisProtocol.AI
     {
         private const string FileName = "vexarion_dna.bin";
         private const string ShareablePrefix = "NEMS-";
+        private const int MaxDecompressedBytes = 64 * 1024;
 
-        /// <summary>
-        /// Saves the DNA from an OnlineAdapter to a file in the persistent data path.
-        /// </summary>
-        /// <param name="adapter">The OnlineAdapter containing DNA to save</param>
+        public static string GetSaveFilePath()
+        {
+            return Path.Combine(Application.persistentDataPath, FileName);
+        }
+
         public static void SaveDNA(OnlineAdapter adapter)
         {
             if (adapter == null)
@@ -26,7 +27,7 @@ namespace NemesisProtocol.AI
 
             try
             {
-                string filePath = Path.Combine(Application.persistentDataPath, FileName);
+                string filePath = GetSaveFilePath();
                 byte[] dnaBytes = adapter.SerializeDNA();
                 File.WriteAllBytes(filePath, dnaBytes);
             }
@@ -36,57 +37,44 @@ namespace NemesisProtocol.AI
             }
         }
 
-        /// <summary>
-        /// Loads DNA from a file in the persistent data path into an OnlineAdapter.
-        /// </summary>
-        /// <param name="adapter">The OnlineAdapter to load DNA into</param>
         public static void LoadDNA(OnlineAdapter adapter)
         {
+            TryLoadDNA(adapter);
+        }
+
+        public static bool TryLoadDNA(OnlineAdapter adapter)
+        {
             if (adapter == null)
-                return;
+                return false;
 
             try
             {
-                string filePath = Path.Combine(Application.persistentDataPath, FileName);
-                if (File.Exists(filePath))
-                {
-                    byte[] dnaBytes = File.ReadAllBytes(filePath);
-                    adapter.DeserializeDNA(dnaBytes);
-                }
+                string filePath = GetSaveFilePath();
+                if (!File.Exists(filePath))
+                    return false;
+
+                byte[] dnaBytes = File.ReadAllBytes(filePath);
+                if (dnaBytes == null || dnaBytes.Length < 5)
+                    return false;
+
+                adapter.DeserializeDNA(dnaBytes);
+                return true;
             }
             catch (Exception e)
             {
                 Debug.LogError($"Failed to load DNA: {e.Message}");
+                return false;
             }
         }
 
-        /// <summary>
-        /// Encodes DNA bytes into a shareable Base64 string with GZip compression and NEMS- prefix.
-        /// </summary>
-        /// <param name="adapter">The OnlineAdapter containing DNA to encode</param>
-        /// <returns>Shareable string prefixed with "NEMS-"</returns>
         public static string EncodeDNA(OnlineAdapter adapter)
         {
             if (adapter == null)
                 return string.Empty;
 
-            try
-            {
-                byte[] dnaBytes = adapter.SerializeDNA();
-                return EncodeDNA(dnaBytes);
-            }
-            catch (Exception e)
-            {
-                Debug.LogError($"Failed to encode DNA: {e.Message}");
-                return string.Empty;
-            }
+            return EncodeDNA(adapter.SerializeDNA());
         }
 
-        /// <summary>
-        /// Encodes DNA bytes into a shareable Base64 string with GZip compression and NEMS- prefix.
-        /// </summary>
-        /// <param name="dnaBytes">The DNA byte array to encode</param>
-        /// <returns>Shareable string prefixed with "NEMS-"</returns>
         public static string EncodeDNA(byte[] dnaBytes)
         {
             if (dnaBytes == null || dnaBytes.Length == 0)
@@ -94,18 +82,13 @@ namespace NemesisProtocol.AI
 
             try
             {
-                // Compress with GZip
                 using (var compressedStream = new MemoryStream())
                 {
                     using (var gzipStream = new GZipStream(compressedStream, CompressionMode.Compress, true))
                     {
                         gzipStream.Write(dnaBytes, 0, dnaBytes.Length);
                     }
-                    byte[] compressedBytes = compressedStream.ToArray();
-                    
-                    // Encode to Base64
-                    string base64String = Convert.ToBase64String(compressedBytes);
-                    return ShareablePrefix + base64String;
+                    return ShareablePrefix + Convert.ToBase64String(compressedStream.ToArray());
                 }
             }
             catch (Exception e)
@@ -115,35 +98,47 @@ namespace NemesisProtocol.AI
             }
         }
 
-        /// <summary>
-        /// Decodes a shareable DNA string back into bytes.
-        /// </summary>
-        /// <param name="shareableString">The shareable string prefixed with "NEMS-"</param>
-        /// <returns>Decompressed DNA byte array</returns>
         public static byte[] DecodeDNA(string shareableString)
         {
-            if (string.IsNullOrEmpty(shareableString) || !shareableString.StartsWith(ShareablePrefix))
+            if (string.IsNullOrWhiteSpace(shareableString))
+                return null;
+
+            string trimmed = shareableString.Trim();
+            if (!trimmed.StartsWith(ShareablePrefix, StringComparison.Ordinal))
                 return null;
 
             try
             {
-                // Remove the prefix
-                string base64String = shareableString.Substring(ShareablePrefix.Length);
-                
-                // Decode from Base64
+                string base64String = trimmed.Substring(ShareablePrefix.Length);
                 byte[] compressedBytes = Convert.FromBase64String(base64String);
-                
-                // Decompress with GZip
+
                 using (var compressedStream = new MemoryStream(compressedBytes))
+                using (var gzipStream = new GZipStream(compressedStream, CompressionMode.Decompress))
+                using (var decompressedStream = new MemoryStream())
                 {
-                    using (var gzipStream = new GZipStream(compressedStream, CompressionMode.Decompress))
+                    byte[] buffer = new byte[1024];
+                    int totalRead = 0;
+                    int read;
+                    while ((read = gzipStream.Read(buffer, 0, buffer.Length)) > 0)
                     {
-                        using (var decompressedStream = new MemoryStream())
+                        totalRead += read;
+                        if (totalRead > MaxDecompressedBytes)
                         {
-                            gzipStream.CopyTo(decompressedStream);
-                            return decompressedStream.ToArray();
+                            Debug.LogError("Failed to decode DNA: payload exceeds safety limit.");
+                            return null;
                         }
+                        decompressedStream.Write(buffer, 0, read);
                     }
+
+                    byte[] result = decompressedStream.ToArray();
+                    if (result.Length < 5 || result[0] != (byte)'N' || result[1] != (byte)'E'
+                        || result[2] != (byte)'M' || result[3] != (byte)'S')
+                    {
+                        Debug.LogError("Failed to decode DNA: invalid NEMS header.");
+                        return null;
+                    }
+
+                    return result;
                 }
             }
             catch (Exception e)
@@ -153,14 +148,9 @@ namespace NemesisProtocol.AI
             }
         }
 
-        /// <summary>
-        /// Loads DNA from a shareable string into an OnlineAdapter.
-        /// </summary>
-        /// <param name="adapter">The OnlineAdapter to load DNA into</param>
-        /// <param name="shareableString">The shareable string prefixed with "NEMS-"</param>
         public static void LoadDNAFromShareable(OnlineAdapter adapter, string shareableString)
         {
-            if (adapter == null || string.IsNullOrEmpty(shareableString))
+            if (adapter == null || string.IsNullOrWhiteSpace(shareableString))
                 return;
 
             byte[] dnaBytes = DecodeDNA(shareableString);

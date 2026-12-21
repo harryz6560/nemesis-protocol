@@ -112,3 +112,9 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# ML-Agents Python virtual environment & raw training checkpoints
+/training/.venv/
+/results/
+__pycache__/
+*.pyc

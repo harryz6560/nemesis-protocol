@@ -2,7 +2,7 @@
   "dependencies": {
     "com.unity.ai.inference": {
       "version": "2.6.1",
-      "depth": 2,
+      "depth": 1,
       "source": "registry",
       "dependencies": {
         "com.unity.burst": "1.8.17",
@@ -58,7 +58,7 @@
     },
     "com.unity.dt.app-ui": {
       "version": "2.3.3",
-      "depth": 3,
+      "depth": 2,
       "source": "registry",
       "dependencies": {
         "com.unity.modules.physics": "1.0.0",
@@ -109,11 +109,11 @@
       "dependencies": {}
     },
     "com.unity.ml-agents": {
-      "version": "3.0.0",
+      "version": "4.0.3",
       "depth": 0,
       "source": "registry",
       "dependencies": {
-        "com.unity.sentis": "2.1.0",
+        "com.unity.ai.inference": "2.6.1",
         "com.unity.modules.physics": "1.0.0",
         "com.unity.modules.jsonserialize": "1.0.0",
         "com.unity.modules.imageconversion": "1.0.0"
@@ -129,7 +129,7 @@
     },
     "com.unity.nuget.newtonsoft-json": {
       "version": "3.2.2",
-      "depth": 3,
+      "depth": 2,
       "source": "registry",
       "dependencies": {},
       "url": "https://packages.unity.com"
@@ -176,14 +176,6 @@
       "source": "registry",
       "dependencies": {},
       "url": "https://packages.unity.com"
-    },
-    "com.unity.sentis": {
-      "version": "2.2.0",
-      "depth": 1,
-      "source": "builtin",
-      "dependencies": {
-        "com.unity.ai.inference": "2.2.1"
-      }
     },
     "com.unity.settings-manager": {
       "version": "2.1.2",

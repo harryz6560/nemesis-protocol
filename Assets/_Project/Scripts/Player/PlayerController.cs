@@ -1,22 +1,46 @@
 using System;
+using System.Collections;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using NemesisProtocol.Core;
 
 namespace NemesisProtocol.Player
 {
     public class PlayerController : MonoBehaviour
     {
+        [Header("Arena Bounds")]
+        [SerializeField] private Transform arenaCenter;
+        [SerializeField] private float arenaRadius = 43.5f;
+
         [Header("Movement Settings")]
-        [SerializeField] private float moveSpeed = 5f;
-        [SerializeField] private float dodgeSpeed = 10f;
+        [SerializeField] private float moveSpeed = 7.5f;
+        [SerializeField] private float dodgeSpeed = 14.5f;
         [SerializeField] private float dodgeDuration = 0.35f;
         [SerializeField] private float iFrameDuration = 0.22f;
+        [SerializeField] private float gravity = -9.81f;
+
+        [Header("Combat Settings")]
+        [SerializeField] private float meleeDamage = 20f;
         [SerializeField] private float meleeStartupTime = 0.12f;
         [SerializeField] private float meleeActiveTime = 0.18f;
         [SerializeField] private float meleeRecoveryTime = 0.15f;
+        [SerializeField] private float rangedDamage = 13f;
+        [SerializeField] private float rangedSpeed = 20f;
         [SerializeField] private float rangedCooldown = 0.5f;
+        [SerializeField] private float rangedLockTime = 0.15f;
         [SerializeField] private float healDuration = 0.6f;
-        [SerializeField] private float healAmount = 35f;
+        [SerializeField] private float healAmount = 40f;
+        [SerializeField] private int maxFlasks = 3;
+
+        [Header("Stamina Settings")]
+        [SerializeField] private float maxStamina = 100f;
+        [SerializeField] private float staminaRegenRate = 32f;
+        [SerializeField] private float staminaRegenDelay = 0.55f;
+        [SerializeField] private float dodgeStaminaCost = 24f;
+        [SerializeField] private float meleeStaminaCost = 18f;
+
+        [Header("Control Mode")]
+        public bool useExternalBotInput = false;
 
         [Header("References")]
         [SerializeField] private CharacterController characterController;
@@ -26,6 +50,7 @@ namespace NemesisProtocol.Player
         [SerializeField] private Transform projectileSpawnPoint;
         [SerializeField] private Transform lockOnTarget;
 
+        private InputActionMap inputActionMap;
         private InputAction moveAction;
         private InputAction dodgeAction;
         private InputAction meleeAction;
@@ -33,19 +58,44 @@ namespace NemesisProtocol.Player
         private InputAction healAction;
 
         private PlayerCombatState currentState = PlayerCombatState.Idle;
-        private bool useExternalBotInput = false;
         private Vector2 currentMoveInput;
-        private bool isDodging = false;
-        private bool isMeleeAttacking = false;
-        private bool isRangedAttacking = false;
-        private bool isHealing = false;
-        private float attackCooldownTimer = 0f;
-        private float healTimer = 0f;
-        private float dodgeTimer = 0f;
-        private float iFrameTimer = 0f;
-        private bool isInvulnerable = false;
+        private Vector3 activeDodgeDirection = Vector3.forward;
+        private float verticalVelocity;
+
+        private bool isDodging;
+        private bool isMeleeAttacking;
+        private bool isRangedAttacking;
+        private bool isHealing;
+
+        private float rangedCooldownTimer;
+        private float rangedLockTimer;
+        private float healTimer;
+        private float dodgeTimer;
+        private float iFrameTimer;
+        private float currentStamina;
+        private float staminaRegenTimer;
+        private int flasksRemaining;
+
+        private Coroutine meleeCoroutine;
+
+        // Pending bot action triggers (consumed in Update so state timers stay unified)
+        private bool botDodgeRequested;
+        private bool botMeleeRequested;
+        private bool botRangedRequested;
+        private bool botHealRequested;
 
         public PlayerCombatState CurrentState => currentState;
+        public float RangedCooldownNormalized => rangedCooldown > 0f ? Mathf.Clamp01(rangedCooldownTimer / rangedCooldown) : 0f;
+        public float StaminaNormalized => maxStamina > 0f ? Mathf.Clamp01(currentStamina / maxStamina) : 0f;
+        public int FlasksRemaining => flasksRemaining;
+        public int MaxFlasks => maxFlasks;
+        public bool IsDodging => isDodging;
+        public bool IsHealing => isHealing;
+
+        /// <summary>Per-instance events for isolated multi-arena training.</summary>
+        public event Action<DodgeDirection> OnDodged;
+        public event Action<bool> OnAttacked;
+        public event Action<float> OnHealed;
 
         private void Awake()
         {
@@ -58,224 +108,404 @@ namespace NemesisProtocol.Player
             if (meleeHitbox == null)
                 meleeHitbox = GetComponentInChildren<Hitbox>();
 
-            // Setup input actions
-            var inputActions = new InputActionMap("Player");
-            
-            moveAction = inputActions.AddAction("Move", binding: "<Gamepad>/leftStick");
-            dodgeAction = inputActions.AddAction("Dodge", binding: "<Gamepad>/buttonSouth");
-            meleeAction = inputActions.AddAction("Melee", binding: "<Gamepad>/buttonWest");
-            rangedAction = inputActions.AddAction("Ranged", binding: "<Gamepad>/buttonEast");
-            healAction = inputActions.AddAction("Heal", binding: "<Gamepad>/buttonNorth");
+            inputActionMap = new InputActionMap("Player");
 
-            inputActions.Enable();
-        }
+            moveAction = inputActionMap.AddAction("Move", InputActionType.Value);
+            moveAction.AddBinding("<Gamepad>/leftStick");
+            moveAction.AddCompositeBinding("2DVector")
+                .With("Up", "<Keyboard>/w")
+                .With("Down", "<Keyboard>/s")
+                .With("Left", "<Keyboard>/a")
+                .With("Right", "<Keyboard>/d");
 
-        private void Start()
-        {
-            // Subscribe to events
-            CombatEvents.OnPlayerDodged += OnPlayerDodged;
-            CombatEvents.OnPlayerAttacked += OnPlayerAttacked;
-            CombatEvents.OnPlayerHealed += OnPlayerHealed;
+            dodgeAction = inputActionMap.AddAction("Dodge", InputActionType.Button);
+            dodgeAction.AddBinding("<Gamepad>/buttonSouth");
+            dodgeAction.AddBinding("<Keyboard>/space");
+
+            meleeAction = inputActionMap.AddAction("Melee", InputActionType.Button);
+            meleeAction.AddBinding("<Gamepad>/buttonWest");
+            meleeAction.AddBinding("<Mouse>/leftButton");
+            meleeAction.AddBinding("<Keyboard>/j");
+
+            rangedAction = inputActionMap.AddAction("Ranged", InputActionType.Button);
+            rangedAction.AddBinding("<Gamepad>/buttonEast");
+            rangedAction.AddBinding("<Mouse>/rightButton");
+            rangedAction.AddBinding("<Keyboard>/k");
+
+            healAction = inputActionMap.AddAction("Heal", InputActionType.Button);
+            healAction.AddBinding("<Gamepad>/buttonNorth");
+            healAction.AddBinding("<Keyboard>/r");
+            healAction.AddBinding("<Keyboard>/q");
+
+            inputActionMap.Enable();
+            currentStamina = maxStamina;
+            flasksRemaining = maxFlasks;
         }
 
         private void OnDestroy()
         {
-            // Unsubscribe from events
-            CombatEvents.OnPlayerDodged -= OnPlayerDodged;
-            CombatEvents.OnPlayerAttacked -= OnPlayerAttacked;
-            CombatEvents.OnPlayerHealed -= OnPlayerHealed;
+            if (inputActionMap != null)
+            {
+                inputActionMap.Disable();
+                inputActionMap.Dispose();
+            }
         }
 
         private void Update()
         {
-            if (useExternalBotInput)
+            if (health != null && health.IsDead)
                 return;
 
-            HandleMovement();
-            HandleDodge();
-            HandleMeleeAttack();
-            HandleRangedAttack();
-            HandleHeal();
-        }
+            float dt = Time.deltaTime;
 
-        private void HandleMovement()
-        {
-            if (isDodging || isMeleeAttacking || isRangedAttacking || isHealing)
+            if (rangedCooldownTimer > 0f)
+                rangedCooldownTimer -= dt;
+
+            if (staminaRegenTimer > 0f)
+                staminaRegenTimer -= dt;
+            else if (!isDodging && !isMeleeAttacking)
+                currentStamina = Mathf.Min(maxStamina, currentStamina + staminaRegenRate * dt);
+
+            if (isRangedAttacking)
             {
-                // Stop movement during actions
-                return;
+                rangedLockTimer -= dt;
+                if (rangedLockTimer <= 0f)
+                {
+                    isRangedAttacking = false;
+                    UpdateIdleOrMovingState();
+                }
             }
 
-            Vector2 moveInput = moveAction.ReadValue<Vector2>();
-            currentMoveInput = moveInput;
+            bool dodgePressed;
+            bool meleePressed;
+            bool rangedPressed;
+            bool healPressed;
 
-            if (moveInput.magnitude > 0.1f)
+            if (useExternalBotInput)
             {
-                currentState = PlayerCombatState.Moving;
-                Vector3 moveDirection = new Vector3(moveInput.x, 0, moveInput.y);
-                characterController.Move(moveDirection * moveSpeed * Time.deltaTime);
+                dodgePressed = botDodgeRequested;
+                meleePressed = botMeleeRequested;
+                rangedPressed = botRangedRequested;
+                healPressed = botHealRequested;
+
+                botDodgeRequested = false;
+                botMeleeRequested = false;
+                botRangedRequested = false;
+                botHealRequested = false;
             }
             else
             {
-                currentState = PlayerCombatState.Idle;
+                currentMoveInput = moveAction != null ? moveAction.ReadValue<Vector2>() : Vector2.zero;
+                dodgePressed = dodgeAction != null && dodgeAction.WasPressedThisFrame();
+                meleePressed = meleeAction != null && meleeAction.WasPressedThisFrame();
+                rangedPressed = rangedAction != null && rangedAction.WasPressedThisFrame();
+                healPressed = healAction != null && healAction.WasPressedThisFrame();
             }
+
+            HandleDodge(dt, dodgePressed);
+            HandleHeal(dt, healPressed);
+            HandleMeleeAttack(meleePressed);
+            HandleRangedAttack(rangedPressed);
+            HandleMovement(dt);
         }
 
-        private void HandleDodge()
+        private void HandleMovement(float dt)
         {
+            if (characterController == null || !characterController.enabled)
+                return;
+
+            // Keep vertical grounding consistent
+            if (characterController.isGrounded && verticalVelocity < 0f)
+                verticalVelocity = -2f;
+            else
+                verticalVelocity += gravity * dt;
+
+            Vector3 horizontalMotion = Vector3.zero;
+
             if (isDodging)
             {
-                dodgeTimer -= Time.deltaTime;
+                horizontalMotion = activeDodgeDirection * dodgeSpeed;
+            }
+            else if (!isMeleeAttacking && !isRangedAttacking && !isHealing)
+            {
+                if (currentMoveInput.sqrMagnitude > 0.01f)
+                {
+                    Vector2 clamped = Vector2.ClampMagnitude(currentMoveInput, 1f);
+                    Vector3 moveDir = GetWorldMoveDirection(clamped);
+                    horizontalMotion = moveDir * moveSpeed;
+                    currentState = PlayerCombatState.Moving;
 
-                if (dodgeTimer <= 0)
-                {
-                    isDodging = false;
-                    currentState = PlayerCombatState.Idle;
-                    // Disable invulnerability after dodge
-                    isInvulnerable = false;
-                    iFrameTimer = 0f;
-                }
-                else if (iFrameTimer > 0)
-                {
-                    iFrameTimer -= Time.deltaTime;
-                    if (iFrameTimer <= 0)
+                    if (lockOnTarget == null && moveDir.sqrMagnitude > 0.001f)
                     {
-                        isInvulnerable = false;
+                        transform.rotation = Quaternion.Slerp(
+                            transform.rotation,
+                            Quaternion.LookRotation(moveDir),
+                            dt * 12f);
                     }
                 }
                 else
                 {
-                    // Continue dodging movement
-                    Vector3 dodgeDirection = CalculateDodgeDirection();
-                    characterController.Move(dodgeDirection * dodgeSpeed * Time.deltaTime);
+                    currentState = PlayerCombatState.Idle;
+                }
+            }
+
+            if (lockOnTarget != null)
+            {
+                Vector3 toTarget = lockOnTarget.position - transform.position;
+                toTarget.y = 0f;
+                if (toTarget.sqrMagnitude > 0.001f)
+                {
+                    transform.rotation = Quaternion.Slerp(
+                        transform.rotation,
+                        Quaternion.LookRotation(toTarget.normalized),
+                        dt * 12f);
+                }
+            }
+
+            Vector3 totalMotion = horizontalMotion + Vector3.up * verticalVelocity;
+            characterController.Move(totalMotion * dt);
+
+            // Hard safety clamp so the player can never leave the Colosseum or fall into the void
+            Vector3 center = arenaCenter != null ? arenaCenter.position : Vector3.zero;
+            bool needSnap = false;
+            Vector3 safePos = transform.position;
+
+            if (safePos.y < center.y - 4f)
+            {
+                safePos.y = center.y + 0.1f;
+                verticalVelocity = 0f;
+                needSnap = true;
+            }
+
+            Vector3 flat = new Vector3(safePos.x - center.x, 0f, safePos.z - center.z);
+            float maxR = Mathf.Max(4f, arenaRadius);
+            if (flat.magnitude > maxR)
+            {
+                flat = flat.normalized * maxR;
+                safePos.x = center.x + flat.x;
+                safePos.z = center.z + flat.z;
+                needSnap = true;
+            }
+
+            if (needSnap)
+            {
+                characterController.enabled = false;
+                transform.position = safePos;
+                characterController.enabled = true;
+            }
+        }
+
+        private Vector3 GetWorldMoveDirection(Vector2 moveInput)
+        {
+            if (lockOnTarget != null)
+            {
+                Vector3 forward = lockOnTarget.position - transform.position;
+                forward.y = 0f;
+                if (forward.sqrMagnitude > 0.001f)
+                {
+                    forward.Normalize();
+                    Vector3 right = Vector3.Cross(Vector3.up, forward).normalized;
+                    return (right * moveInput.x + forward * moveInput.y).normalized;
+                }
+            }
+
+            return new Vector3(moveInput.x, 0f, moveInput.y).normalized;
+        }
+
+        private void HandleDodge(float dt, bool dodgePressed)
+        {
+            if (isDodging)
+            {
+                dodgeTimer -= dt;
+
+                if (iFrameTimer > 0f)
+                {
+                    iFrameTimer -= dt;
+                    if (iFrameTimer <= 0f && health != null)
+                    {
+                        health.SetInvulnerable(false);
+                    }
+                }
+
+                if (dodgeTimer <= 0f)
+                {
+                    isDodging = false;
+                    if (health != null)
+                        health.SetInvulnerable(false);
+                    iFrameTimer = 0f;
+                    UpdateIdleOrMovingState();
                 }
 
                 return;
             }
 
-            if (dodgeAction.WasPressedThisFrame())
+            if (dodgePressed && !isMeleeAttacking && !isRangedAttacking && !isHealing && currentStamina >= dodgeStaminaCost * 0.5f)
             {
+                currentStamina = Mathf.Max(0f, currentStamina - dodgeStaminaCost);
+                staminaRegenTimer = staminaRegenDelay;
                 isDodging = true;
                 currentState = PlayerCombatState.Dodging;
                 dodgeTimer = dodgeDuration;
                 iFrameTimer = iFrameDuration;
-                isInvulnerable = true;
 
-                // Calculate and raise dodge direction event
-                DodgeDirection dir = CalculateDodgeDirection();
-                CombatEvents.RaisePlayerDodged(dir);
+                if (health != null)
+                    health.SetInvulnerable(true);
+
+                activeDodgeDirection = CalculateDodgeDirectionVector();
+                DodgeDirection relativeDir = CalculateDodgeDirection(activeDodgeDirection);
+                OnDodged?.Invoke(relativeDir);
+                CombatEvents.RaisePlayerDodged(relativeDir);
             }
         }
 
-        private DodgeDirection CalculateDodgeDirection()
+        private Vector3 CalculateDodgeDirectionVector()
         {
-            if (currentMoveInput.magnitude < 0.1f)
+            if (currentMoveInput.sqrMagnitude < 0.01f)
             {
-                return DodgeDirection.Forward; // Default forward if no input
+                return transform.forward.sqrMagnitude > 0.001f ? transform.forward.normalized : Vector3.forward;
             }
 
-            float angle = Mathf.Atan2(currentMoveInput.x, currentMoveInput.y) * Mathf.Rad2Deg;
-            angle = Mathf.Repeat(angle + 360f, 360f); // Normalize to [0, 360]
-
-            if (angle >= 45f && angle < 135f)
-                return DodgeDirection.Right;
-            else if (angle >= 135f && angle < 225f)
-                return DodgeDirection.Back;
-            else if (angle >= 225f && angle < 315f)
-                return DodgeDirection.Left;
-            else
-                return DodgeDirection.Forward;
+            return GetWorldMoveDirection(currentMoveInput);
         }
 
-        private void HandleMeleeAttack()
+        private DodgeDirection CalculateDodgeDirection(Vector3 worldDodgeDir)
         {
-            if (isMeleeAttacking)
+            Vector3 referenceForward = transform.forward;
+            if (lockOnTarget != null)
             {
-                // Melee attack in progress - do nothing until finished
+                Vector3 toTarget = lockOnTarget.position - transform.position;
+                toTarget.y = 0f;
+                if (toTarget.sqrMagnitude > 0.001f)
+                {
+                    referenceForward = toTarget.normalized;
+                }
+            }
+
+            referenceForward.y = 0f;
+            referenceForward.Normalize();
+            Vector3 referenceRight = Vector3.Cross(Vector3.up, referenceForward).normalized;
+
+            Vector3 flatDodge = new Vector3(worldDodgeDir.x, 0f, worldDodgeDir.z).normalized;
+            float forwardDot = Vector3.Dot(flatDodge, referenceForward);
+            float rightDot = Vector3.Dot(flatDodge, referenceRight);
+
+            if (Mathf.Abs(rightDot) >= Mathf.Abs(forwardDot))
+            {
+                return rightDot >= 0f ? DodgeDirection.Right : DodgeDirection.Left;
+            }
+
+            return forwardDot >= 0f ? DodgeDirection.Forward : DodgeDirection.Back;
+        }
+
+        private void HandleMeleeAttack(bool meleePressed)
+        {
+            if (!meleePressed || isMeleeAttacking || isDodging || isRangedAttacking || isHealing)
                 return;
-            }
 
-            if (meleeAction.WasPressedThisFrame())
-            {
-                isMeleeAttacking = true;
-                currentState = PlayerCombatState.Melee;
+            if (currentStamina < meleeStaminaCost * 0.5f)
+                return;
 
-                // Activate hitbox for melee attack duration
-                meleeHitbox.Activate(10f, false, gameObject); // 10 damage, melee attack
-
-                // Start timer to deactivate hitbox after active time
-                Invoke(nameof(DeactivateMeleeHitbox), meleeActiveTime);
-            }
-        }
-
-        private void DeactivateMeleeHitbox()
-        {
-            if (meleeHitbox != null)
-            {
-                meleeHitbox.Deactivate();
-            }
-            isMeleeAttacking = false;
-            currentState = PlayerCombatState.Idle;
-
-            // Raise attack event
+            currentStamina = Mathf.Max(0f, currentStamina - meleeStaminaCost);
+            staminaRegenTimer = staminaRegenDelay;
+            isMeleeAttacking = true;
+            currentState = PlayerCombatState.Melee;
+            OnAttacked?.Invoke(false);
             CombatEvents.RaisePlayerAttacked(false);
+
+            if (meleeCoroutine != null)
+                StopCoroutine(meleeCoroutine);
+
+            meleeCoroutine = StartCoroutine(MeleeAttackCoroutine());
         }
 
-        private void HandleRangedAttack()
+        private IEnumerator MeleeAttackCoroutine()
         {
-            if (isRangedAttacking)
-            {
-                return; // Already attacking
-            }
+            if (meleeStartupTime > 0f)
+                yield return new WaitForSeconds(meleeStartupTime);
 
-            if (rangedAction.WasPressedThisFrame() && attackCooldownTimer <= 0f)
-            {
-                isRangedAttacking = true;
-                currentState = PlayerCombatState.Ranged;
-                attackCooldownTimer = rangedCooldown;
+            if (meleeHitbox != null)
+                meleeHitbox.Activate(meleeDamage, false, gameObject);
 
-                // Spawn projectile toward lock-on target or forward direction
-                Vector3 shootDirection = Vector3.forward;
+            if (meleeActiveTime > 0f)
+                yield return new WaitForSeconds(meleeActiveTime);
+
+            if (meleeHitbox != null)
+                meleeHitbox.Deactivate();
+
+            if (meleeRecoveryTime > 0f)
+                yield return new WaitForSeconds(meleeRecoveryTime);
+
+            isMeleeAttacking = false;
+            meleeCoroutine = null;
+            UpdateIdleOrMovingState();
+        }
+
+        private void HandleRangedAttack(bool rangedPressed)
+        {
+            if (!rangedPressed || isRangedAttacking || isDodging || isMeleeAttacking || isHealing)
+                return;
+
+            if (rangedCooldownTimer > 0f)
+                return;
+
+            isRangedAttacking = true;
+            currentState = PlayerCombatState.Ranged;
+            rangedCooldownTimer = rangedCooldown;
+            rangedLockTimer = rangedLockTime;
+
+            if (projectilePrefab != null)
+            {
+                Vector3 spawnPos = projectileSpawnPoint != null
+                    ? projectileSpawnPoint.position
+                    : transform.position + transform.forward * 0.8f + Vector3.up * 1.2f;
+
+                Vector3 shootDirection = transform.forward;
                 if (lockOnTarget != null)
                 {
-                    shootDirection = (lockOnTarget.position - projectileSpawnPoint.position).normalized;
+                    Vector3 aimPoint = lockOnTarget.position + Vector3.up * 1.0f;
+                    shootDirection = (aimPoint - spawnPos).normalized;
                 }
 
-                // Create projectile
-                GameObject projectileObj = Instantiate(projectilePrefab, projectileSpawnPoint.position, Quaternion.identity);
-                var projectile = projectileObj.GetComponent<Projectile>();
+                GameObject projectileObj = Instantiate(projectilePrefab, spawnPos, Quaternion.LookRotation(shootDirection));
+                Projectile projectile = projectileObj.GetComponent<Projectile>();
                 if (projectile != null)
                 {
-                    projectile.Launch(shootDirection, 15f, 10f, gameObject); // Speed: 15, Damage: 10
+                    projectile.Launch(shootDirection, rangedSpeed, rangedDamage, gameObject);
                 }
-
-                // Raise attack event
-                CombatEvents.RaisePlayerAttacked(true);
             }
+
+            OnAttacked?.Invoke(true);
+            CombatEvents.RaisePlayerAttacked(true);
         }
 
-        private void HandleHeal()
+        private void HandleHeal(float dt, bool healPressed)
         {
             if (isHealing)
             {
-                healTimer -= Time.deltaTime;
-
-                if (healTimer <= 0)
+                healTimer -= dt;
+                if (healTimer <= 0f)
                 {
                     isHealing = false;
-                    currentState = PlayerCombatState.Idle;
-
-                    // Heal player
-                    health.Heal(healAmount);
+                    if (health != null)
+                    {
+                        float preHealNormalizedHp = health.NormalizedHp;
+                        health.Heal(healAmount);
+                        OnHealed?.Invoke(preHealNormalizedHp);
+                        CombatEvents.RaisePlayerHealed(preHealNormalizedHp);
+                    }
+                    UpdateIdleOrMovingState();
                 }
 
                 return;
             }
 
-            if (healAction.WasPressedThisFrame())
+            if (healPressed && !isDodging && !isMeleeAttacking && !isRangedAttacking)
             {
-                if (health.CurrentHp < health.MaxHp)
+                bool hasFlask = useExternalBotInput || flasksRemaining > 0;
+                if (hasFlask && health != null && health.CurrentHp < health.MaxHp)
                 {
+                    if (!useExternalBotInput)
+                        flasksRemaining--;
                     isHealing = true;
                     currentState = PlayerCombatState.Healing;
                     healTimer = healDuration;
@@ -283,115 +513,72 @@ namespace NemesisProtocol.Player
             }
         }
 
-        private void FixedUpdate()
+        private void UpdateIdleOrMovingState()
         {
-            // Update cooldown timers
-            if (attackCooldownTimer > 0f)
-            {
-                attackCooldownTimer -= Time.deltaTime;
-            }
+            if (isDodging || isMeleeAttacking || isRangedAttacking || isHealing)
+                return;
+
+            currentState = currentMoveInput.sqrMagnitude > 0.01f
+                ? PlayerCombatState.Moving
+                : PlayerCombatState.Idle;
         }
 
-        public void InjectBotInput(Vector2 moveInput, bool dodgePressed, bool meleePressed, bool rangedPressed, bool healPressed)
+        public void InjectBotInput(Vector2 move, bool dodge, bool melee, bool ranged, bool heal)
         {
             useExternalBotInput = true;
-            currentMoveInput = moveInput;
+            currentMoveInput = Vector2.ClampMagnitude(move, 1f);
 
-            if (dodgePressed && !isDodging)
-            {
-                isDodging = true;
-                currentState = PlayerCombatState.Dodging;
-                dodgeTimer = dodgeDuration;
-                iFrameTimer = iFrameDuration;
-                isInvulnerable = true;
-
-                // Calculate and raise dodge direction event
-                DodgeDirection dir = CalculateDodgeDirection();
-                CombatEvents.RaisePlayerDodged(dir);
-            }
-
-            if (meleePressed && !isMeleeAttacking)
-            {
-                isMeleeAttacking = true;
-                currentState = PlayerCombatState.Melee;
-
-                // Activate hitbox for melee attack duration
-                meleeHitbox.Activate(10f, false, gameObject); // 10 damage, melee attack
-
-                // Start timer to deactivate hitbox after active time
-                Invoke(nameof(DeactivateMeleeHitbox), meleeActiveTime);
-            }
-
-            if (rangedPressed && !isRangedAttacking && attackCooldownTimer <= 0f)
-            {
-                isRangedAttacking = true;
-                currentState = PlayerCombatState.Ranged;
-                attackCooldownTimer = rangedCooldown;
-
-                // Spawn projectile toward lock-on target or forward direction
-                Vector3 shootDirection = Vector3.forward;
-                if (lockOnTarget != null)
-                {
-                    shootDirection = (lockOnTarget.position - projectileSpawnPoint.position).normalized;
-                }
-
-                // Create projectile
-                GameObject projectileObj = Instantiate(projectilePrefab, projectileSpawnPoint.position, Quaternion.identity);
-                var projectile = projectileObj.GetComponent<Projectile>();
-                if (projectile != null)
-                {
-                    projectile.Launch(shootDirection, 15f, 10f, gameObject); // Speed: 15, Damage: 10
-                }
-
-                // Raise attack event
-                CombatEvents.RaisePlayerAttacked(true);
-            }
-
-            if (healPressed && !isHealing && health.CurrentHp < health.MaxHp)
-            {
-                isHealing = true;
-                currentState = PlayerCombatState.Healing;
-                healTimer = healDuration;
-            }
+            if (dodge) botDodgeRequested = true;
+            if (melee) botMeleeRequested = true;
+            if (ranged) botRangedRequested = true;
+            if (heal) botHealRequested = true;
         }
 
-        public void ResetPlayer()
+        public void ResetPlayer(Vector3 spawnPos)
         {
-            // Temporarily disable character controller to teleport cleanly
-            bool wasEnabled = characterController.enabled;
-            characterController.enabled = false;
+            if (meleeCoroutine != null)
+            {
+                StopCoroutine(meleeCoroutine);
+                meleeCoroutine = null;
+            }
 
-            // Reset position and state here if needed (you can add specific reset logic)
-            // For now, just re-enable the controller
-            characterController.enabled = wasEnabled;
+            if (meleeHitbox != null)
+                meleeHitbox.Deactivate();
 
-            // Reset all combat states
+            if (characterController != null)
+            {
+                bool wasEnabled = characterController.enabled;
+                characterController.enabled = false;
+                transform.position = spawnPos;
+                characterController.enabled = wasEnabled;
+            }
+            else
+            {
+                transform.position = spawnPos;
+            }
+
+            if (health != null)
+                health.ResetHealth();
+
+            currentMoveInput = Vector2.zero;
+            verticalVelocity = 0f;
             isDodging = false;
             isMeleeAttacking = false;
             isRangedAttacking = false;
             isHealing = false;
-            attackCooldownTimer = 0f;
+            botDodgeRequested = false;
+            botMeleeRequested = false;
+            botRangedRequested = false;
+            botHealRequested = false;
+            rangedCooldownTimer = 0f;
+            rangedLockTimer = 0f;
             healTimer = 0f;
             dodgeTimer = 0f;
             iFrameTimer = 0f;
-            isInvulnerable = false;
+            currentStamina = maxStamina;
+            staminaRegenTimer = 0f;
+            flasksRemaining = maxFlasks;
             currentState = PlayerCombatState.Idle;
-        }
-
-        // Event handlers for combat events (if needed)
-        private void OnPlayerDodged(DodgeDirection dir)
-        {
-            // Handle dodge event if needed
-        }
-
-        private void OnPlayerAttacked(bool isRanged)
-        {
-            // Handle attack event if needed
-        }
-
-        private void OnPlayerHealed(float normalizedHp)
-        {
-            // Handle heal event if needed
         }
     }
 }
