@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using NemesisProtocol.Core;
+using NemesisProtocol.Player;
 
 namespace NemesisProtocol.AI
 {
@@ -9,72 +10,122 @@ namespace NemesisProtocol.AI
     {
         [SerializeField] private Transform playerTransform;
         [SerializeField] private Transform bossTransform;
-        [SerializeField] private float arenaRadius = 20f;
+        [SerializeField] private PlayerController playerController;
+        [SerializeField] private float arenaRadius = 45f;
         [SerializeField] private float windowSeconds = 30f;
+        [SerializeField] private float sampleInterval = 0.25f;
+        [SerializeField] private float attackAfterDodgeWindow = 2.0f;
+        [SerializeField] private float mutationThreshold = 0.55f;
+        [SerializeField] private float mutationRampRate = 0.35f;
+        [SerializeField] private float mutationDecayRate = 0.15f;
 
-        private Queue<float> dodgeLeftTimestamps = new Queue<float>();
-        private Queue<float> dodgeRightTimestamps = new Queue<float>();
-        private Queue<float> dodgeBackTimestamps = new Queue<float>();
+        private struct TimedAttack
+        {
+            public float Time;
+            public bool IsRanged;
+            public bool FollowedDodge;
+        }
 
-        private Queue<bool> isRangedAttackTimestamps = new Queue<bool>();
-        private Queue<float> healTimestamps = new Queue<float>();
-        private Queue<float> engagementDistanceTimestamps = new Queue<float>();
-        private Queue<(float time, bool isRanged)> attackAfterDodgeTimestamps = new Queue<(float time, bool isRanged)>();
+        private struct TimedValue
+        {
+            public float Time;
+            public float Value;
+        }
 
-        private float lastEngagementSampleTime = 0f;
+        private readonly Queue<float> dodgeLeftTimestamps = new Queue<float>();
+        private readonly Queue<float> dodgeRightTimestamps = new Queue<float>();
+        private readonly Queue<float> dodgeBackTimestamps = new Queue<float>();
+        private readonly Queue<float> dodgeForwardTimestamps = new Queue<float>();
 
-        public HabitVector CurrentHabits { get; private set; } = new HabitVector();
+        private readonly Queue<TimedAttack> attackSamples = new Queue<TimedAttack>();
+        private readonly Queue<TimedValue> healSamples = new Queue<TimedValue>();
+        private readonly Queue<TimedValue> distanceSamples = new Queue<TimedValue>();
 
-        private float mutationArmorLevel = 0f;
-        private float mutationTailLevel = 0f;
-        private float mutationAuraLevel = 0f;
+        private float lastEngagementSampleTime = -1f;
+        private float lastDodgeTime = -999f;
 
-        private float lastMutationArmorLevel = 0f;
-        private float lastMutationTailLevel = 0f;
-        private float lastMutationAuraLevel = 0f;
+        private float mutationArmorLevel;
+        private float mutationTailLevel;
+        private float mutationAuraLevel;
+
+        private float lastBroadcastArmorLevel;
+        private float lastBroadcastTailLevel;
+        private float lastBroadcastAuraLevel;
+
+        public HabitVector CurrentHabits { get; private set; }
+
+        /// <summary>Per-arena mutation event for isolated multi-arena training.</summary>
+        public event Action<MutationType, float> OnMutationChanged;
+
+        private bool subscribedToInstance;
 
         private void OnEnable()
         {
-            CombatEvents.OnPlayerDodged += HandlePlayerDodged;
-            CombatEvents.OnPlayerAttacked += HandlePlayerAttacked;
-            CombatEvents.OnPlayerHealed += HandlePlayerHealed;
+            if (playerController == null && playerTransform != null)
+                playerController = playerTransform.GetComponent<PlayerController>();
+
+            if (playerController != null)
+            {
+                playerController.OnDodged += HandlePlayerDodged;
+                playerController.OnAttacked += HandlePlayerAttacked;
+                playerController.OnHealed += HandlePlayerHealed;
+                subscribedToInstance = true;
+            }
+            else
+            {
+                CombatEvents.OnPlayerDodged += HandlePlayerDodged;
+                CombatEvents.OnPlayerAttacked += HandlePlayerAttacked;
+                CombatEvents.OnPlayerHealed += HandlePlayerHealed;
+                subscribedToInstance = false;
+            }
         }
 
         private void OnDisable()
         {
-            CombatEvents.OnPlayerDodged -= HandlePlayerDodged;
-            CombatEvents.OnPlayerAttacked -= HandlePlayerAttacked;
-            CombatEvents.OnPlayerHealed -= HandlePlayerHealed;
+            if (subscribedToInstance && playerController != null)
+            {
+                playerController.OnDodged -= HandlePlayerDodged;
+                playerController.OnAttacked -= HandlePlayerAttacked;
+                playerController.OnHealed -= HandlePlayerHealed;
+            }
+            else
+            {
+                CombatEvents.OnPlayerDodged -= HandlePlayerDodged;
+                CombatEvents.OnPlayerAttacked -= HandlePlayerAttacked;
+                CombatEvents.OnPlayerHealed -= HandlePlayerHealed;
+            }
+            subscribedToInstance = false;
         }
 
         private void Update()
         {
             float currentTime = Time.time;
 
-            // Sample engagement distance every 0.25 seconds
-            if (currentTime - lastEngagementSampleTime >= 0.25f)
+            if (lastEngagementSampleTime < 0f || currentTime - lastEngagementSampleTime >= sampleInterval)
             {
                 SampleEngagementDistance(currentTime);
                 lastEngagementSampleTime = currentTime;
             }
 
-            // Update habits based on current data
             UpdateHabits(currentTime);
         }
 
         private void SampleEngagementDistance(float currentTime)
         {
-            if (playerTransform != null && bossTransform != null)
-            {
-                float distance = Vector3.Distance(playerTransform.position, bossTransform.position);
-                float normalizedDistance = Mathf.Clamp01(distance / arenaRadius);
-                engagementDistanceTimestamps.Enqueue(normalizedDistance);
-            }
+            if (playerTransform == null || bossTransform == null)
+                return;
+
+            float safeRadius = Mathf.Max(1f, arenaRadius);
+            float distance = Vector3.Distance(playerTransform.position, bossTransform.position);
+            float normalizedDistance = Mathf.Clamp01(distance / safeRadius);
+            distanceSamples.Enqueue(new TimedValue { Time = currentTime, Value = normalizedDistance });
         }
 
         private void HandlePlayerDodged(DodgeDirection dir)
         {
             float currentTime = Time.time;
+            lastDodgeTime = currentTime;
+
             switch (dir)
             {
                 case DodgeDirection.Left:
@@ -86,93 +137,87 @@ namespace NemesisProtocol.AI
                 case DodgeDirection.Back:
                     dodgeBackTimestamps.Enqueue(currentTime);
                     break;
+                case DodgeDirection.Forward:
+                    dodgeForwardTimestamps.Enqueue(currentTime);
+                    break;
             }
         }
 
         private void HandlePlayerAttacked(bool isRanged)
         {
             float currentTime = Time.time;
-            isRangedAttackTimestamps.Enqueue(isRanged);
-            attackAfterDodgeTimestamps.Enqueue((currentTime, isRanged));
+            bool followedDodge = (currentTime - lastDodgeTime) <= attackAfterDodgeWindow;
+            attackSamples.Enqueue(new TimedAttack
+            {
+                Time = currentTime,
+                IsRanged = isRanged,
+                FollowedDodge = followedDodge
+            });
         }
 
         private void HandlePlayerHealed(float normalizedHp)
         {
-            float currentTime = Time.time;
-            healTimestamps.Enqueue(currentTime);
+            healSamples.Enqueue(new TimedValue
+            {
+                Time = Time.time,
+                Value = Mathf.Clamp01(normalizedHp)
+            });
         }
 
         private void UpdateHabits(float currentTime)
         {
-            // Remove outdated entries
             RemoveOutdatedEntries(currentTime);
 
-            // Calculate dodge ratios (left, right, back)
-            float totalDodges = dodgeLeftTimestamps.Count + dodgeRightTimestamps.Count + dodgeBackTimestamps.Count;
-            float dodgeLeftRatio = totalDodges > 0 ? dodgeLeftTimestamps.Count / totalDodges : 0f;
-            float dodgeRightRatio = totalDodges > 0 ? dodgeRightTimestamps.Count / totalDodges : 0f;
-            float dodgeBackRatio = totalDodges > 0 ? dodgeBackTimestamps.Count / totalDodges : 0f;
+            // Dodge directional ratios across all recorded dodges in the rolling window
+            int totalDodges = dodgeLeftTimestamps.Count + dodgeRightTimestamps.Count
+                            + dodgeBackTimestamps.Count + dodgeForwardTimestamps.Count;
+            float dodgeLeftRatio = totalDodges > 0 ? dodgeLeftTimestamps.Count / (float)totalDodges : 0f;
+            float dodgeRightRatio = totalDodges > 0 ? dodgeRightTimestamps.Count / (float)totalDodges : 0f;
+            float dodgeBackRatio = totalDodges > 0 ? dodgeBackTimestamps.Count / (float)totalDodges : 0f;
 
-            // Calculate ranged uptime ratio
-            int rangedAttacks = 0;
-            foreach (bool isRanged in isRangedAttackTimestamps)
+            // Combat style and reactive attack ratios (no allocations, no LINQ)
+            int totalAttacks = attackSamples.Count;
+            int rangedCount = 0;
+            int meleeCount = 0;
+            int postDodgeCount = 0;
+
+            foreach (TimedAttack sample in attackSamples)
             {
-                if (isRanged) rangedAttacks++;
-            }
-            float rangedUptimeRatio = isRangedAttackTimestamps.Count > 0 ? rangedAttacks / (float)isRangedAttackTimestamps.Count : 0f;
+                if (sample.IsRanged) rangedCount++;
+                else meleeCount++;
 
-            // Calculate melee greed ratio (assuming a simple approach)
-            int meleeAttacks = 0;
-            foreach (bool isRanged in isRangedAttackTimestamps)
-            {
-                if (!isRanged) meleeAttacks++;
+                if (sample.FollowedDodge) postDodgeCount++;
             }
-            float meleeGreedRatio = isRangedAttackTimestamps.Count > 0 ? meleeAttacks / (float)isRangedAttackTimestamps.Count : 0f;
 
-            // Calculate average engagement distance
+            float rangedUptimeRatio = totalAttacks > 0 ? rangedCount / (float)totalAttacks : 0f;
+            float meleeGreedRatio = totalAttacks > 0 ? meleeCount / (float)totalAttacks : 0f;
+            float attackAfterDodgeRate = totalAttacks > 0 ? postDodgeCount / (float)totalAttacks : 0f;
+
+            // Average normalized engagement distance
             float avgEngagementDistance = 0f;
-            if (engagementDistanceTimestamps.Count > 0)
+            if (distanceSamples.Count > 0)
             {
-                foreach (float distance in engagementDistanceTimestamps)
+                foreach (TimedValue sample in distanceSamples)
                 {
-                    avgEngagementDistance += distance;
+                    avgEngagementDistance += sample.Value;
                 }
-                avgEngagementDistance /= engagementDistanceTimestamps.Count;
+                avgEngagementDistance /= distanceSamples.Count;
             }
 
-            // Calculate heal threshold (average time between heals)
+            // Average normalized HP at moment of heal
             float healHpThreshold = 0f;
-            if (healTimestamps.Count > 1)
+            if (healSamples.Count > 0)
             {
-                float totalTime = 0f;
-                float lastHealTime = healTimestamps.Peek();
-                foreach (float healTime in healTimestamps)
+                foreach (TimedValue sample in healSamples)
                 {
-                    totalTime += healTime - lastHealTime;
-                    lastHealTime = healTime;
+                    healHpThreshold += sample.Value;
                 }
-                healHpThreshold = totalTime / (healTimestamps.Count - 1);
+                healHpThreshold /= healSamples.Count;
             }
 
-            // Calculate attack after dodge rate
-            float attackAfterDodgeRate = 0f;
-            if (attackAfterDodgeTimestamps.Count > 0)
-            {
-                int successfulAttacks = 0;
-                foreach (var (attackTime, isRanged) in attackAfterDodgeTimestamps)
-                {
-                    if (currentTime - attackTime < 2.0f) // Within 2 seconds
-                    {
-                        successfulAttacks++;
-                    }
-                }
-                attackAfterDodgeRate = attackAfterDodgeTimestamps.Count > 0 ? successfulAttacks / (float)attackAfterDodgeTimestamps.Count : 0f;
-            }
+            // Update mutation levels before building the snapshot so CurrentHabits is never stale
+            UpdateMutationLevels(rangedUptimeRatio, dodgeLeftRatio, dodgeRightRatio, meleeGreedRatio);
 
-            // Calculate block or parry rate (simplified)
-            float blockOrParryRate = 0f; // Simplified for now - can be expanded based on more detailed tracking
-
-            // Update habit vector
             CurrentHabits = new HabitVector
             {
                 DodgeLeftRatio = dodgeLeftRatio,
@@ -183,93 +228,94 @@ namespace NemesisProtocol.AI
                 AvgEngagementDistanceNormalized = avgEngagementDistance,
                 HealHpThreshold = healHpThreshold,
                 AttackAfterDodgeRate = attackAfterDodgeRate,
-                BlockOrParryRate = blockOrParryRate,
+                BlockOrParryRate = 0f,
                 MutationArmorLevel = mutationArmorLevel,
                 MutationTailLevel = mutationTailLevel,
                 MutationAuraLevel = mutationAuraLevel
             };
-
-            // Update mutation levels based on habit thresholds
-            UpdateMutationLevels(rangedUptimeRatio, meleeGreedRatio, avgEngagementDistance);
         }
 
         private void RemoveOutdatedEntries(float currentTime)
         {
-            // Remove outdated dodge entries
             while (dodgeLeftTimestamps.Count > 0 && currentTime - dodgeLeftTimestamps.Peek() > windowSeconds)
                 dodgeLeftTimestamps.Dequeue();
             while (dodgeRightTimestamps.Count > 0 && currentTime - dodgeRightTimestamps.Peek() > windowSeconds)
                 dodgeRightTimestamps.Dequeue();
             while (dodgeBackTimestamps.Count > 0 && currentTime - dodgeBackTimestamps.Peek() > windowSeconds)
                 dodgeBackTimestamps.Dequeue();
+            while (dodgeForwardTimestamps.Count > 0 && currentTime - dodgeForwardTimestamps.Peek() > windowSeconds)
+                dodgeForwardTimestamps.Dequeue();
 
-            // Remove outdated attack entries
-            while (isRangedAttackTimestamps.Count > 0 && currentTime - isRangedAttackTimestamps.Peek() > windowSeconds)
-                isRangedAttackTimestamps.Dequeue();
+            while (attackSamples.Count > 0 && currentTime - attackSamples.Peek().Time > windowSeconds)
+                attackSamples.Dequeue();
 
-            // Remove outdated heal entries
-            while (healTimestamps.Count > 0 && currentTime - healTimestamps.Peek() > windowSeconds)
-                healTimestamps.Dequeue();
+            while (healSamples.Count > 0 && currentTime - healSamples.Peek().Time > windowSeconds)
+                healSamples.Dequeue();
 
-            // Remove outdated engagement distance entries
-            while (engagementDistanceTimestamps.Count > 0 && currentTime - engagementDistanceTimestamps.Peek() > windowSeconds)
-                engagementDistanceTimestamps.Dequeue();
-
-            // Remove outdated attack after dodge entries
-            while (attackAfterDodgeTimestamps.Count > 0 && currentTime - attackAfterDodgeTimestamps.Peek().time > windowSeconds)
-                attackAfterDodgeTimestamps.Dequeue();
+            while (distanceSamples.Count > 0 && currentTime - distanceSamples.Peek().Time > windowSeconds)
+                distanceSamples.Dequeue();
         }
 
-        private void UpdateMutationLevels(float rangedUptimeRatio, float meleeGreedRatio, float avgEngagementDistance)
+        private void UpdateMutationLevels(float rangedUptimeRatio, float dodgeLeftRatio, float dodgeRightRatio, float meleeGreedRatio)
         {
-            // Armor mutation: ramps when RangedUptimeRatio exceeds 0.55f
-            if (rangedUptimeRatio > 0.55f)
-            {
-                mutationArmorLevel = Mathf.MoveTowards(mutationArmorLevel, 1f, Time.deltaTime * 0.5f);
-            }
-            else
-            {
-                mutationArmorLevel = Mathf.MoveTowards(mutationArmorLevel, 0f, Time.deltaTime * 0.5f);
-            }
+            float dt = Time.deltaTime;
 
-            // Tail mutation: ramps when MeleeGreedRatio exceeds 0.55f
-            if (meleeGreedRatio > 0.55f)
-            {
-                mutationTailLevel = Mathf.MoveTowards(mutationTailLevel, 1f, Time.deltaTime * 0.5f);
-            }
-            else
-            {
-                mutationTailLevel = Mathf.MoveTowards(mutationTailLevel, 0f, Time.deltaTime * 0.5f);
-            }
+            // ObsidianArmor counters ranged spam
+            float armorTarget = rangedUptimeRatio > mutationThreshold ? 1f : 0f;
+            float armorRate = armorTarget > mutationArmorLevel ? mutationRampRate : mutationDecayRate;
+            mutationArmorLevel = Mathf.MoveTowards(mutationArmorLevel, armorTarget, dt * armorRate);
 
-            // Aura mutation: ramps when AvgEngagementDistanceNormalized exceeds 0.55f
-            if (avgEngagementDistance > 0.55f)
-            {
-                mutationAuraLevel = Mathf.MoveTowards(mutationAuraLevel, 1f, Time.deltaTime * 0.5f);
-            }
-            else
-            {
-                mutationAuraLevel = Mathf.MoveTowards(mutationAuraLevel, 0f, Time.deltaTime * 0.5f);
-            }
+            // HunterTailIK counters directional left/right dodge abuse
+            float tailTarget = (dodgeLeftRatio > mutationThreshold || dodgeRightRatio > mutationThreshold) ? 1f : 0f;
+            float tailRate = tailTarget > mutationTailLevel ? mutationRampRate : mutationDecayRate;
+            mutationTailLevel = Mathf.MoveTowards(mutationTailLevel, tailTarget, dt * tailRate);
 
-            // Raise events if mutation levels changed significantly (more than 0.02f)
-            if (Mathf.Abs(mutationArmorLevel - lastMutationArmorLevel) > 0.02f)
+            // KineticFissureAura counters melee greed
+            float auraTarget = meleeGreedRatio > mutationThreshold ? 1f : 0f;
+            float auraRate = auraTarget > mutationAuraLevel ? mutationRampRate : mutationDecayRate;
+            mutationAuraLevel = Mathf.MoveTowards(mutationAuraLevel, auraTarget, dt * auraRate);
+
+            if (Mathf.Abs(mutationArmorLevel - lastBroadcastArmorLevel) >= 0.02f)
             {
+                lastBroadcastArmorLevel = mutationArmorLevel;
+                OnMutationChanged?.Invoke(MutationType.ObsidianArmor, mutationArmorLevel);
                 CombatEvents.RaiseMutationLevelChanged(MutationType.ObsidianArmor, mutationArmorLevel);
-                lastMutationArmorLevel = mutationArmorLevel;
             }
 
-            if (Mathf.Abs(mutationTailLevel - lastMutationTailLevel) > 0.02f)
+            if (Mathf.Abs(mutationTailLevel - lastBroadcastTailLevel) >= 0.02f)
             {
+                lastBroadcastTailLevel = mutationTailLevel;
+                OnMutationChanged?.Invoke(MutationType.HunterTailIK, mutationTailLevel);
                 CombatEvents.RaiseMutationLevelChanged(MutationType.HunterTailIK, mutationTailLevel);
-                lastMutationTailLevel = mutationTailLevel;
             }
 
-            if (Mathf.Abs(mutationAuraLevel - lastMutationAuraLevel) > 0.02f)
+            if (Mathf.Abs(mutationAuraLevel - lastBroadcastAuraLevel) >= 0.02f)
             {
+                lastBroadcastAuraLevel = mutationAuraLevel;
+                OnMutationChanged?.Invoke(MutationType.KineticFissureAura, mutationAuraLevel);
                 CombatEvents.RaiseMutationLevelChanged(MutationType.KineticFissureAura, mutationAuraLevel);
-                lastMutationAuraLevel = mutationAuraLevel;
             }
+        }
+
+        public string GetTopHabitSummary()
+        {
+            HabitVector h = CurrentHabits;
+            string topLabel = "Balanced";
+            float topValue = 0f;
+
+            if (h.DodgeLeftRatio > topValue) { topValue = h.DodgeLeftRatio; topLabel = "Dodge-Left Bias"; }
+            if (h.DodgeRightRatio > topValue) { topValue = h.DodgeRightRatio; topLabel = "Dodge-Right Bias"; }
+            if (h.DodgeBackRatio > topValue) { topValue = h.DodgeBackRatio; topLabel = "Back-Dodge Bias"; }
+            if (h.RangedUptimeRatio > topValue) { topValue = h.RangedUptimeRatio; topLabel = "Ranged Spam"; }
+            if (h.MeleeGreedRatio > topValue) { topValue = h.MeleeGreedRatio; topLabel = "Melee Greed"; }
+            if (h.AttackAfterDodgeRate > topValue) { topValue = h.AttackAfterDodgeRate; topLabel = "Dodge-Counter"; }
+
+            if (topValue < 0.25f)
+            {
+                return "Top Habit: Gathering Data...";
+            }
+
+            return $"Top Habit: {topLabel} ({topValue * 100f:F0}%)";
         }
 
         public void ResetTracker()
@@ -277,20 +323,31 @@ namespace NemesisProtocol.AI
             dodgeLeftTimestamps.Clear();
             dodgeRightTimestamps.Clear();
             dodgeBackTimestamps.Clear();
-            isRangedAttackTimestamps.Clear();
-            healTimestamps.Clear();
-            engagementDistanceTimestamps.Clear();
-            attackAfterDodgeTimestamps.Clear();
+            dodgeForwardTimestamps.Clear();
+            attackSamples.Clear();
+            healSamples.Clear();
+            distanceSamples.Clear();
+
+            lastEngagementSampleTime = -1f;
+            lastDodgeTime = -999f;
 
             mutationArmorLevel = 0f;
             mutationTailLevel = 0f;
             mutationAuraLevel = 0f;
 
-            lastMutationArmorLevel = 0f;
-            lastMutationTailLevel = 0f;
-            lastMutationAuraLevel = 0f;
+            lastBroadcastArmorLevel = 0f;
+            lastBroadcastTailLevel = 0f;
+            lastBroadcastAuraLevel = 0f;
 
-            lastEngagementSampleTime = 0f;
+            CurrentHabits = new HabitVector();
+
+            OnMutationChanged?.Invoke(MutationType.ObsidianArmor, 0f);
+            OnMutationChanged?.Invoke(MutationType.HunterTailIK, 0f);
+            OnMutationChanged?.Invoke(MutationType.KineticFissureAura, 0f);
+
+            CombatEvents.RaiseMutationLevelChanged(MutationType.ObsidianArmor, 0f);
+            CombatEvents.RaiseMutationLevelChanged(MutationType.HunterTailIK, 0f);
+            CombatEvents.RaiseMutationLevelChanged(MutationType.KineticFissureAura, 0f);
         }
     }
 }

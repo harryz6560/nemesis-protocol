@@ -1,10 +1,10 @@
-using System;
 using Unity.MLAgents;
 using Unity.MLAgents.Actuators;
 using Unity.MLAgents.Sensors;
 using UnityEngine;
 using NemesisProtocol.Core;
-using NemesisProtocol.AI;
+using NemesisProtocol.Boss;
+using NemesisProtocol.Player;
 
 namespace NemesisProtocol.AI
 {
@@ -13,10 +13,18 @@ namespace NemesisProtocol.AI
         [Header("References")]
         [SerializeField] private Transform playerTransform;
         [SerializeField] private Transform bossTransform;
+        [SerializeField] private Transform arenaCenter;
+        [SerializeField] private PlayerController playerController;
         [SerializeField] private HealthComponent playerHealth;
         [SerializeField] private HealthComponent bossHealth;
         [SerializeField] private BossCombatController bossCombatController;
         [SerializeField] private HabitTracker habitTracker;
+        [SerializeField] private TrainingDummyBot trainingDummyBot;
+        [SerializeField] private float arenaRadius = 45f;
+
+        [Header("Episode Spawn Offsets")]
+        [SerializeField] private Vector3 bossSpawnLocalOffset = new Vector3(0f, 0.1f, 14f);
+        [SerializeField] private Vector3 playerSpawnLocalOffset = new Vector3(0f, 0.1f, -14f);
 
         [Header("Rewards")]
         [SerializeField] private float hitReward = 1.0f;
@@ -27,226 +35,421 @@ namespace NemesisProtocol.AI
         [SerializeField] private float killReward = 3.0f;
         [SerializeField] private float deathReward = -3.0f;
 
-        // Observation vector components
-        private const int SpatialCombatVectorLength = 16;
-        private const int HabitVectorLength = 12;
-        private const int TotalObservationLength = SpatialCombatVectorLength + HabitVectorLength;
-
-        // Action components
-        private const int ContinuousActionCount = 2;  // moveX, moveZ
-        private const int DiscreteActionCount = 1;    // BossAction (size 6)
+        // Exact 28-float observation layout: 16 spatial/combat + 12 HabitVector
         private const int BossActionBranchSize = 6;
+        private const int PlayerStateCount = 6;
 
-        // Cached references for performance
-        private Vector3 lastPlayerPosition;
-        private Vector3 lastBossPosition;
-        private float lastPlayerHp;
-        private float lastBossHp;
-        private PlayerCombatState lastPlayerState;
-        private bool isDead = false;
-        private bool hasHit = false;
-        private bool hasWhiffed = false;
-
-        // Online adapter for DNA evolution
+        private readonly float[] habitBuffer = new float[HabitVector.FloatCount];
+        private readonly float[] rawPolicyScores = new float[BossActionBranchSize];
         private OnlineAdapter onlineAdapter;
+        private HabitVector habitsAtActionStart;
+        private bool episodeEnding;
+        private bool subscribedToBossHealth;
+        private bool isOfflinePpoTraining;
+        private float nextHeuristicAttackTime;
+        private float heuristicStrafeSign = 1f;
+        private float nextStrafeFlipTime;
+
+        public OnlineAdapter Adapter => onlineAdapter;
 
         public override void Initialize()
         {
             base.Initialize();
+
+            if (bossTransform == null)
+                bossTransform = transform;
+
+            if (playerController == null && playerTransform != null)
+                playerController = playerTransform.GetComponent<PlayerController>();
+
+            if (playerHealth == null && playerTransform != null)
+                playerHealth = playerTransform.GetComponent<HealthComponent>();
+
+            if (bossHealth == null)
+                bossHealth = GetComponent<HealthComponent>();
+
+            if (bossCombatController == null)
+                bossCombatController = GetComponent<BossCombatController>();
+
+            isOfflinePpoTraining = Academy.Instance.IsCommunicatorOn;
+
             onlineAdapter = new OnlineAdapter();
-            lastPlayerPosition = playerTransform.position;
-            lastBossPosition = bossTransform.position;
-            lastPlayerHp = playerHealth.CurrentHp;
-            lastBossHp = bossHealth.CurrentHp;
-            lastPlayerState = PlayerCombatState.Idle;
+            if (!isOfflinePpoTraining)
+            {
+                BossDNAPersistence.LoadDNA(onlineAdapter);
+            }
+            else if (MaxStep == 0)
+            {
+                // Cap training episodes so stalled fights reset cleanly
+                MaxStep = 1200;
+            }
+        }
+
+        protected override void OnEnable()
+        {
+            base.OnEnable();
+            if (bossHealth == null)
+                bossHealth = GetComponent<HealthComponent>();
+
+            if (bossHealth != null)
+            {
+                bossHealth.OnDamaged += HandleBossDamaged;
+                subscribedToBossHealth = true;
+            }
+            else
+            {
+                CombatEvents.OnBossDamaged += HandleBossDamaged;
+                subscribedToBossHealth = false;
+            }
+
+            if (bossCombatController != null)
+                bossCombatController.OnActionCompleted += HandleActionCompleted;
+        }
+
+        protected override void OnDisable()
+        {
+            if (subscribedToBossHealth && bossHealth != null)
+                bossHealth.OnDamaged -= HandleBossDamaged;
+            else
+                CombatEvents.OnBossDamaged -= HandleBossDamaged;
+
+            subscribedToBossHealth = false;
+
+            if (bossCombatController != null)
+                bossCombatController.OnActionCompleted -= HandleActionCompleted;
+            base.OnDisable();
+        }
+
+        private void OnApplicationQuit()
+        {
+            if (onlineAdapter != null && !isOfflinePpoTraining)
+            {
+                BossDNAPersistence.SaveDNA(onlineAdapter);
+            }
+        }
+
+        public override void OnEpisodeBegin()
+        {
+            episodeEnding = false;
+
+            Vector3 origin = arenaCenter != null ? arenaCenter.position : Vector3.zero;
+
+            if (bossCombatController != null)
+                bossCombatController.ResetBoss(origin + bossSpawnLocalOffset);
+            else if (bossHealth != null)
+                bossHealth.ResetHealth();
+
+            if (playerController != null)
+                playerController.ResetPlayer(origin + playerSpawnLocalOffset);
+            else if (playerHealth != null)
+                playerHealth.ResetHealth();
+
+            if (habitTracker != null)
+                habitTracker.ResetTracker();
+
+            if (trainingDummyBot != null && trainingDummyBot.enabled && trainingDummyBot.AutoStart)
+                trainingDummyBot.ResetTraining();
+            else if (playerController != null)
+                playerController.useExternalBotInput = false;
         }
 
         public override void CollectObservations(VectorSensor sensor)
         {
-            // Spatial/combat observations (16 floats)
-            Vector3 relativePosition = playerTransform.position - bossTransform.position;
-            float distance = relativePosition.magnitude;
-
-            // Normalize distance to [0, 1] range (assuming reasonable arena size)
-            float normalizedDistance = Mathf.Clamp01(distance / 20f); // Assuming max arena radius of 20 units
-
-            // Facing direction (dot product with player direction)
-            Vector3 forward = bossTransform.forward;
-            Vector3 playerDirection = (playerTransform.position - bossTransform.position).normalized;
-            float facingDot = Vector3.Dot(forward, playerDirection);
-
-            // Player and boss normalized HP
-            float playerNormalizedHp = playerHealth.NormalizedHp;
-            float bossNormalizedHp = bossHealth.NormalizedHp;
-
-            // One-hot encoding of player combat state (6 floats)
-            float[] playerStateOneHot = new float[6];
-            playerStateOneHot[(int)lastPlayerState] = 1f;
-
-            // Add spatial/combat observations to sensor
-            sensor.AddObservation(relativePosition.x);         // 0
-            sensor.AddObservation(relativePosition.y);         // 1
-            sensor.AddObservation(relativePosition.z);         // 2
-            sensor.AddObservation(distance);                   // 3
-            sensor.AddObservation(normalizedDistance);         // 4
-            sensor.AddObservation(facingDot);                  // 5
-            sensor.AddObservation(playerNormalizedHp);         // 6
-            sensor.AddObservation(bossNormalizedHp);           // 7
-            sensor.AddObservation(playerStateOneHot[0]);       // 8
-            sensor.AddObservation(playerStateOneHot[1]);       // 9
-            sensor.AddObservation(playerStateOneHot[2]);       // 10
-            sensor.AddObservation(playerStateOneHot[3]);       // 11
-            sensor.AddObservation(playerStateOneHot[4]);       // 12
-            sensor.AddObservation(playerStateOneHot[5]);       // 13
-
-            // Habit vector observations (12 floats)
-            HabitVector currentHabits = habitTracker.CurrentHabits;
-            float[] habitArray = new float[HabitVector.FloatCount];
-            currentHabits.CopyToArray(habitArray, 0);
-            foreach (float habitValue in habitArray)
+            if (playerTransform == null || bossTransform == null)
             {
-                sensor.AddObservation(habitValue);
+                for (int i = 0; i < 28; i++)
+                    sensor.AddObservation(0f);
+                return;
             }
 
-            // Add step penalty to encourage efficient movement
-            sensor.AddObservation(stepPenalty);
+            float safeRadius = Mathf.Max(1f, arenaRadius);
+            Vector3 relativePos = playerTransform.position - bossTransform.position;
+            float distance = relativePos.magnitude;
+            float normalizedDistance = Mathf.Clamp01(distance / safeRadius);
+
+            Vector3 dirToPlayer = distance > 0.001f ? relativePos / distance : bossTransform.forward;
+            float facingDot = Vector3.Dot(bossTransform.forward, dirToPlayer);
+            float facingRightDot = Vector3.Dot(bossTransform.right, dirToPlayer);
+
+            float bossNormalizedHp = bossHealth != null ? bossHealth.NormalizedHp : 1f;
+            float playerNormalizedHp = playerHealth != null ? playerHealth.NormalizedHp : 1f;
+            float bossBusyFlag = (bossCombatController != null && bossCombatController.IsBusy) ? 1f : 0f;
+
+            Vector3 origin = arenaCenter != null ? arenaCenter.position : Vector3.zero;
+            float bossCenterDistNorm = Mathf.Clamp01(Vector3.Distance(bossTransform.position, origin) / safeRadius);
+
+            // Spatial & combat observations: exactly 16 floats [0..15]
+            sensor.AddObservation(Mathf.Clamp(relativePos.x / safeRadius, -1f, 1f)); // 0
+            sensor.AddObservation(Mathf.Clamp(relativePos.y / safeRadius, -1f, 1f)); // 1
+            sensor.AddObservation(Mathf.Clamp(relativePos.z / safeRadius, -1f, 1f)); // 2
+            sensor.AddObservation(normalizedDistance);                               // 3
+            sensor.AddObservation(facingDot);                                        // 4
+            sensor.AddObservation(facingRightDot);                                   // 5
+            sensor.AddObservation(bossNormalizedHp);                                 // 6
+            sensor.AddObservation(playerNormalizedHp);                               // 7
+            sensor.AddObservation(bossBusyFlag);                                     // 8
+            sensor.AddObservation(bossCenterDistNorm);                               // 9
+
+            int stateIndex = playerController != null ? (int)playerController.CurrentState : 0;
+            for (int i = 0; i < PlayerStateCount; i++)                               // 10..15
+            {
+                sensor.AddObservation(i == stateIndex ? 1f : 0f);
+            }
+
+            // Rolling habit vector observations: exactly 12 floats [16..27]
+            HabitVector currentHabits = habitTracker != null ? habitTracker.CurrentHabits : default;
+            currentHabits.CopyToArray(habitBuffer, 0);
+            for (int i = 0; i < HabitVector.FloatCount; i++)
+            {
+                sensor.AddObservation(habitBuffer[i]);
+            }
         }
 
         public override void OnActionReceived(ActionBuffers actionBuffers)
         {
-            // Handle continuous actions (movement)
+            if (episodeEnding)
+                return;
+
+            // Continuous actions [0..1]: (moveX, moveZ)
             float moveX = actionBuffers.ContinuousActions[0];
             float moveZ = actionBuffers.ContinuousActions[1];
 
-            // Handle discrete action (BossAction)
-            int bossActionIndex = actionBuffers.DiscreteActions[0];
-            BossAction chosenAction = (BossAction)bossActionIndex;
+            // Discrete action [0]: BossAction (size 6)
+            int actionIndex = Mathf.Clamp(actionBuffers.DiscreteActions[0], 0, BossActionBranchSize - 1);
+            BossAction baseAction = (BossAction)actionIndex;
 
-            // Apply adaptation through OnlineAdapter
+            HabitVector currentHabits = habitTracker != null ? habitTracker.CurrentHabits : default;
+
             float feintDelay = 0f;
-            float[] normalizedScores = new float[BossActionBranchSize];
-            BossAction adaptedAction = onlineAdapter.ApplyAdaptation(chosenAction, habitTracker.CurrentHabits, out feintDelay, out normalizedScores);
+            float[] normalizedScores;
+            BossAction chosenAction;
 
-            // Record experience in the replay buffer for evolution
-            onlineAdapter.RecordExperience(habitTracker.CurrentHabits, chosenAction, hasHit || hasWhiffed);
-
-            // Execute action through BossCombatController
-            if (!isDead && !bossCombatController.IsBusy)
+            if (isOfflinePpoTraining)
             {
-                bossCombatController.ExecuteAction(adaptedAction, feintDelay);
+                // Clean on-policy PPO during offline training (no OnlineAdapter override)
+                chosenAction = baseAction;
+                for (int i = 0; i < BossActionBranchSize; i++)
+                    rawPolicyScores[i] = i == actionIndex ? 1f : 0f;
+                normalizedScores = rawPolicyScores;
+            }
+            else
+            {
+                chosenAction = onlineAdapter.ApplyAdaptation(baseAction, currentHabits, out feintDelay, out normalizedScores);
             }
 
-            // Reset hit/whiff flags for next frame
-            hasHit = false;
-            hasWhiffed = false;
-
-            // Raise telemetry update event for HUD display
-            BossTelemetrySnapshot snapshot = new BossTelemetrySnapshot
+            if (bossCombatController != null && !bossCombatController.IsBusy)
             {
-                ChosenAction = adaptedAction,
-                ActionProbabilities = normalizedScores,
-                PredictedPlayerPos = playerTransform.position,
-                PredictionConfidence = 0.75f, // Placeholder confidence value
-                CurrentHabits = habitTracker.CurrentHabits
-            };
-            CombatEvents.RaiseTelemetryUpdated(snapshot);
+                bossCombatController.Move(new Vector2(moveX, moveZ));
+                if (chosenAction != BossAction.IdleOrStrafe)
+                {
+                    habitsAtActionStart = currentHabits;
+                    bossCombatController.ExecuteAction(chosenAction, feintDelay);
+                }
+            }
 
-            // Apply step penalty reward
+            // During parallel training, skip telemetry broadcasts from extra arenas to keep HUD clean
+            if (!isOfflinePpoTraining || (arenaCenter != null && arenaCenter.position.sqrMagnitude < 1f))
+            {
+                Vector3 predictedPos = ComputePredictedPlayerPosition(currentHabits, out float confidence);
+                BossTelemetrySnapshot snapshot = new BossTelemetrySnapshot
+                {
+                    ChosenAction = chosenAction,
+                    ActionProbabilities = normalizedScores,
+                    PredictedPlayerPos = predictedPos,
+                    PredictionConfidence = confidence,
+                    CurrentHabits = currentHabits
+                };
+                CombatEvents.RaiseTelemetryUpdated(snapshot);
+            }
+
             AddReward(stepPenalty);
+            CheckEpisodeTermination();
         }
 
         public override void Heuristic(in ActionBuffers actionBuffersOut)
         {
-            // For manual control in editor, use continuous actions for movement
-            var continuousActions = actionBuffersOut.ContinuousActions;
-            continuousActions[0] = 0f;  // moveX (no input by default)
-            continuousActions[1] = 0f;  // moveZ (no input by default)
+            ActionSegment<float> continuous = actionBuffersOut.ContinuousActions;
+            ActionSegment<int> discrete = actionBuffersOut.DiscreteActions;
 
-            // Discrete action - use a fixed value for testing
-            var discreteActions = actionBuffersOut.DiscreteActions;
-            discreteActions[0] = 0;  // BossAction.IdleOrStrafe (default)
+            if (playerTransform == null || bossTransform == null)
+            {
+                continuous[0] = 0f;
+                continuous[1] = 0f;
+                discrete[0] = (int)BossAction.IdleOrStrafe;
+                return;
+            }
+
+            Vector3 toPlayer = playerTransform.position - bossTransform.position;
+            toPlayer.y = 0f;
+            float dist = toPlayer.magnitude;
+            Vector3 dir = dist > 0.01f ? toPlayer / dist : bossTransform.forward;
+            Vector3 right = Vector3.Cross(Vector3.up, dir);
+
+            float now = Time.time;
+            if (now >= nextStrafeFlipTime)
+            {
+                heuristicStrafeSign = Random.value < 0.5f ? -1f : 1f;
+                nextStrafeFlipTime = now + Random.Range(2.0f, 4.0f);
+            }
+
+            // Aggressive pursuit when far, tactical strafing when mid/close
+            Vector3 desiredMove = dist > 8.5f
+                ? dir + right * (heuristicStrafeSign * 0.25f)
+                : right * (heuristicStrafeSign * 0.85f) + dir * (dist > 5.5f ? 0.5f : -0.25f);
+            desiredMove.Normalize();
+            continuous[0] = desiredMove.x;
+            continuous[1] = desiredMove.z;
+
+            if (bossCombatController != null && bossCombatController.IsBusy)
+            {
+                discrete[0] = (int)BossAction.IdleOrStrafe;
+                return;
+            }
+
+            if (now < nextHeuristicAttackTime)
+            {
+                discrete[0] = (int)BossAction.IdleOrStrafe;
+                return;
+            }
+
+            HabitVector h = habitTracker != null ? habitTracker.CurrentHabits : default;
+            PlayerCombatState pState = playerController != null ? playerController.CurrentState : PlayerCombatState.Idle;
+            BossAction chosen = BossAction.IdleOrStrafe;
+
+            // Counter ranged spam / live projectile threat with Obsidian Aegis
+            if (pState == PlayerCombatState.Ranged && (dist > 8f || h.RangedUptimeRatio > 0.45f) && Random.value < 0.72f)
+            {
+                chosen = BossAction.ObsidianAegis;
+            }
+            // Close large gaps with Winged Pounce
+            else if (dist > 11.5f)
+            {
+                chosen = (h.RangedUptimeRatio > 0.55f && Random.value < 0.35f)
+                    ? BossAction.ObsidianAegis
+                    : BossAction.WingedPounce;
+            }
+            // Punish directional dodge abuse with Tail Whip Sweep
+            else if (dist <= 9.5f && (h.DodgeLeftRatio > 0.5f || h.DodgeRightRatio > 0.5f) && Random.value < 0.65f)
+            {
+                chosen = BossAction.TailWhipSweep;
+            }
+            // Punish greedy melee players with Crushing Bite (+ shockwave when mutated)
+            else if (dist <= 6.8f && (h.MeleeGreedRatio > 0.5f || h.MutationAuraLevel > 0.3f) && Random.value < 0.6f)
+            {
+                chosen = BossAction.CrushingBite;
+            }
+            // Standard close-range mixup
+            else if (dist <= 7.2f)
+            {
+                float roll = Random.value;
+                if (roll < 0.45f) chosen = BossAction.ClawSwipe;
+                else if (roll < 0.75f) chosen = BossAction.CrushingBite;
+                else chosen = BossAction.TailWhipSweep;
+            }
+            else
+            {
+                chosen = BossAction.WingedPounce;
+            }
+
+            discrete[0] = (int)chosen;
+            nextHeuristicAttackTime = now + Random.Range(0.75f, 1.35f);
         }
 
-        private void Update()
+        private void CheckEpisodeTermination()
         {
-            // Update last known positions and HPs for next frame's observations
-            lastPlayerPosition = playerTransform.position;
-            lastBossPosition = bossTransform.position;
-            lastPlayerHp = playerHealth.CurrentHp;
-            lastBossHp = bossHealth.CurrentHp;
+            if (episodeEnding)
+                return;
 
-            // Check if the boss is dead to apply death reward
-            if (bossHealth.IsDead && !isDead)
+            if (bossHealth != null && bossHealth.IsDead)
             {
-                isDead = true;
+                episodeEnding = true;
+                if (bossCombatController != null)
+                    bossCombatController.SetAlive(false);
                 AddReward(deathReward);
+                FinishRound();
+            }
+            else if (playerHealth != null && playerHealth.IsDead)
+            {
+                episodeEnding = true;
+                AddReward(killReward);
+                FinishRound();
             }
         }
 
-        private void OnTriggerEnter(Collider other)
+        private void FinishRound()
         {
-            if (other.CompareTag("PlayerHitbox"))
+            if (onlineAdapter != null && !isOfflinePpoTraining)
             {
-                // This is a hit from player to boss - apply reward
-                hasHit = true;
-                AddReward(hitReward);
-
-                // If this counter-habit hit, apply higher reward
-                float currentDistance = Vector3.Distance(playerTransform.position, bossTransform.position);
-                if (currentDistance > 10f) // Example condition for counter-habit hit (far distance)
-                {
-                    AddReward(counterHabitHitReward);
-                }
+                onlineAdapter.EvolveBetweenRounds();
+                BossDNAPersistence.SaveDNA(onlineAdapter);
             }
-            else if (other.CompareTag("PlayerProjectile"))
+            EndEpisode();
+        }
+
+        private void HandleActionCompleted(BossAction action, bool landedHit)
+        {
+            if (onlineAdapter != null && !isOfflinePpoTraining && action != BossAction.IdleOrStrafe)
             {
-                // This is a projectile hit from player to boss - apply damage reward
-                hasWhiffed = true;
+                onlineAdapter.RecordExperience(habitsAtActionStart, action, landedHit);
+            }
+
+            if (action == BossAction.IdleOrStrafe)
+                return;
+
+            if (landedHit)
+            {
+                bool isCounterHabit = IsCounterHabitAction(action, habitsAtActionStart);
+                AddReward(isCounterHabit ? counterHabitHitReward : hitReward);
+            }
+            else
+            {
                 AddReward(whiffReward);
             }
         }
 
-        private void OnTriggerStay(Collider other)
+        private static bool IsCounterHabitAction(BossAction action, HabitVector habits)
         {
-            if (other.CompareTag("PlayerHitbox") && !hasHit)
+            switch (action)
             {
-                // Player hit landed on boss, apply reward
-                hasHit = true;
-                AddReward(hitReward);
-
-                // If this counter-habit hit, apply higher reward
-                float currentDistance = Vector3.Distance(playerTransform.position, bossTransform.position);
-                if (currentDistance > 10f) // Example condition for counter-habit hit (far distance)
-                {
-                    AddReward(counterHabitHitReward);
-                }
+                case BossAction.TailWhipSweep:
+                    return habits.MutationTailLevel > 0.3f || habits.DodgeLeftRatio > 0.5f || habits.DodgeRightRatio > 0.5f;
+                case BossAction.ObsidianAegis:
+                    return habits.MutationArmorLevel > 0.3f || habits.RangedUptimeRatio > 0.5f;
+                case BossAction.CrushingBite:
+                    return habits.MutationAuraLevel > 0.3f || habits.MeleeGreedRatio > 0.5f;
+                default:
+                    return false;
             }
         }
 
-        private void OnTriggerExit(Collider other)
+        private void HandleBossDamaged(float amount, bool isRanged)
         {
-            // No specific actions needed on exit
-        }
-
-        private void OnBossDamaged(float amount, bool isRanged)
-        {
-            // Apply damage reward to encourage offensive behavior
             AddReward(damagedReward);
+            CheckEpisodeTermination();
         }
 
-        private void OnPlayerDodged(DodgeDirection dir)
+        private Vector3 ComputePredictedPlayerPosition(HabitVector habits, out float confidence)
         {
-            // This is handled through observations and actions in the agent
-        }
+            if (playerTransform == null || bossTransform == null)
+            {
+                confidence = 0f;
+                return Vector3.zero;
+            }
 
-        private void OnPlayerAttacked(bool isRanged)
-        {
-            // This is handled through observations and actions in the agent
-        }
+            Vector3 toBoss = bossTransform.position - playerTransform.position;
+            toBoss.y = 0f;
+            Vector3 forward = toBoss.sqrMagnitude > 0.001f ? toBoss.normalized : playerTransform.forward;
+            Vector3 right = Vector3.Cross(Vector3.up, forward).normalized;
 
-        private void OnPlayerHealed(float normalizedHp)
-        {
-            // This is handled through observations and actions in the agent
+            float lateralBias = habits.DodgeRightRatio - habits.DodgeLeftRatio;
+            float backBias = habits.DodgeBackRatio;
+            Vector3 offset = (right * lateralBias - forward * backBias) * 3.5f;
+
+            confidence = Mathf.Clamp01(Mathf.Max(
+                Mathf.Max(habits.DodgeLeftRatio, habits.DodgeRightRatio),
+                Mathf.Max(habits.DodgeBackRatio, habits.RangedUptimeRatio * 0.6f)));
+
+            return playerTransform.position + offset;
         }
     }
 }

@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using NemesisProtocol.Core;
+using NemesisProtocol.AI;
 
 namespace NemesisProtocol.Boss
 {
@@ -9,11 +11,17 @@ namespace NemesisProtocol.Boss
     {
         [Header("Combat References")]
         [SerializeField] private HealthComponent healthComponent;
+        [SerializeField] private HealthComponent playerHealth;
+        [SerializeField] private HabitTracker habitTracker;
         [SerializeField] private CharacterController characterController;
+        [SerializeField] private DragonProceduralAnimator proceduralAnimator;
         [SerializeField] private Transform playerTransform;
-        [SerializeField] private float moveSpeed = 5f;
+        [SerializeField] private Transform arenaCenter;
+        [SerializeField] private float arenaRadius = 42.5f;
+        [SerializeField] private float moveSpeed = 8.5f;
         [SerializeField] private float rotationSpeed = 10f;
-        [SerializeField] private float attackRange = 3f;
+        [SerializeField] private float attackRange = 5.5f;
+        [SerializeField] private float aegisReflectRadius = 6.0f;
         [SerializeField] private LayerMask hitboxLayerMask = Physics.DefaultRaycastLayers;
 
         [Header("Hitbox References")]
@@ -22,18 +30,20 @@ namespace NemesisProtocol.Boss
         [SerializeField] private Hitbox wingedPounceHitbox;
         [SerializeField] private Hitbox tailWhipSweepHitbox;
 
-        [Header("Projectile References")]
-        [SerializeField] private Projectile projectilePrefab;
-        [SerializeField] private Transform projectileSpawnPoint;
-
         [Header("Mutation States")]
         [SerializeField] private bool kineticFissureAuraActive = false;
 
+        private readonly HashSet<IDamageable> shockwaveTargetsHit = new HashSet<IDamageable>();
         private Coroutine currentActionCoroutine;
-        private bool isBusy = false;
+        private bool isBusy;
         private bool isAlive = true;
+        private bool isAegisActive;
+        private bool currentActionLandedHit;
+        private bool currentActionReflectedProjectile;
 
         public bool IsBusy => isBusy;
+        public bool IsAegisActive => isAegisActive;
+        public float AttackRange => attackRange;
         public event Action<BossAction, bool> OnActionCompleted;
 
         private void Awake()
@@ -42,20 +52,86 @@ namespace NemesisProtocol.Boss
                 healthComponent = GetComponent<HealthComponent>();
             if (characterController == null)
                 characterController = GetComponent<CharacterController>();
+            if (proceduralAnimator == null)
+                proceduralAnimator = GetComponent<DragonProceduralAnimator>();
             if (playerTransform == null)
-                playerTransform = GameObject.FindGameObjectWithTag("Player")?.transform;
+            {
+                GameObject playerObj = GameObject.FindGameObjectWithTag("Player");
+                if (playerObj != null)
+                    playerTransform = playerObj.transform;
+            }
         }
 
-        private void Start()
+        private bool subscribedToPlayerHealth;
+        private bool subscribedToHabitTracker;
+
+        private void OnEnable()
         {
-            // Subscribe to mutation events if needed
-            CombatEvents.OnMutationLevelChanged += OnMutationLevelChanged;
+            if (playerHealth == null && playerTransform != null)
+                playerHealth = playerTransform.GetComponent<HealthComponent>();
+            if (habitTracker == null)
+                habitTracker = GetComponent<HabitTracker>();
+
+            if (habitTracker != null)
+            {
+                habitTracker.OnMutationChanged += OnMutationLevelChanged;
+                subscribedToHabitTracker = true;
+            }
+            else
+            {
+                CombatEvents.OnMutationLevelChanged += OnMutationLevelChanged;
+                subscribedToHabitTracker = false;
+            }
+
+            if (playerHealth != null)
+            {
+                playerHealth.OnDamaged += HandlePlayerDamagedWithRange;
+                subscribedToPlayerHealth = true;
+            }
+            else
+            {
+                CombatEvents.OnPlayerDamaged += HandlePlayerDamaged;
+                subscribedToPlayerHealth = false;
+            }
         }
 
-        private void OnDestroy()
+        private void OnDisable()
         {
-            // Unsubscribe from events
-            CombatEvents.OnMutationLevelChanged -= OnMutationLevelChanged;
+            if (subscribedToHabitTracker && habitTracker != null)
+                habitTracker.OnMutationChanged -= OnMutationLevelChanged;
+            else
+                CombatEvents.OnMutationLevelChanged -= OnMutationLevelChanged;
+
+            if (subscribedToPlayerHealth && playerHealth != null)
+                playerHealth.OnDamaged -= HandlePlayerDamagedWithRange;
+            else
+                CombatEvents.OnPlayerDamaged -= HandlePlayerDamaged;
+
+            subscribedToHabitTracker = false;
+            subscribedToPlayerHealth = false;
+        }
+
+        private void HandlePlayerDamagedWithRange(float amount, bool isRanged)
+        {
+            HandlePlayerDamaged(amount);
+        }
+
+        public void Move(Vector2 moveInput)
+        {
+            if (isBusy || !isAlive || characterController == null || !characterController.enabled)
+                return;
+
+            Vector3 moveDir = new Vector3(moveInput.x, 0f, moveInput.y);
+            if (moveDir.sqrMagnitude > 1f)
+                moveDir.Normalize();
+
+            characterController.SimpleMove(moveDir * moveSpeed);
+
+            if (playerTransform != null)
+            {
+                FaceTarget(playerTransform.position, Time.deltaTime);
+            }
+            ClampInsideArena();
         }
 
         public void ExecuteAction(BossAction action, float feintDelay = 0f)
@@ -69,185 +145,431 @@ namespace NemesisProtocol.Boss
             }
 
             isBusy = true;
-            currentActionCoroutine = StartCoroutine(ExecuteActionCoroutine(action, feintDelay));
+            currentActionLandedHit = false;
+            currentActionReflectedProjectile = false;
+            currentActionCoroutine = StartCoroutine(ExecuteActionCoroutine(action, Mathf.Clamp(feintDelay, 0f, 0.25f)));
         }
 
         private IEnumerator ExecuteActionCoroutine(BossAction action, float feintDelay)
         {
-            // Wait for feint delay if specified
             if (feintDelay > 0f)
             {
-                yield return new WaitForSeconds(feintDelay);
+                float elapsed = 0f;
+                while (elapsed < feintDelay)
+                {
+                    if (playerTransform != null)
+                        FaceTarget(playerTransform.position, Time.deltaTime);
+                    elapsed += Time.deltaTime;
+                    yield return null;
+                }
             }
-
-            bool hitLanded = false;
 
             switch (action)
             {
                 case BossAction.IdleOrStrafe:
-                    hitLanded = yield return StartCoroutine(IdleOrStrafe());
+                    yield return StartCoroutine(IdleOrStrafe());
                     break;
                 case BossAction.ClawSwipe:
-                    hitLanded = yield return StartCoroutine(ClawSwipe());
+                    yield return StartCoroutine(ClawSwipe());
                     break;
                 case BossAction.CrushingBite:
-                    hitLanded = yield return StartCoroutine(CrushingBite());
+                    yield return StartCoroutine(CrushingBite());
                     break;
                 case BossAction.WingedPounce:
-                    hitLanded = yield return StartCoroutine(WingedPounce());
+                    yield return StartCoroutine(WingedPounce());
                     break;
                 case BossAction.TailWhipSweep:
-                    hitLanded = yield return StartCoroutine(TailWhipSweep());
+                    yield return StartCoroutine(TailWhipSweep());
                     break;
                 case BossAction.ObsidianAegis:
-                    hitLanded = yield return StartCoroutine(ObsidianAegis());
+                    yield return StartCoroutine(ObsidianAegis());
                     break;
             }
 
+            bool landed = currentActionLandedHit || currentActionReflectedProjectile;
             isBusy = false;
-            OnActionCompleted?.Invoke(action, hitLanded);
+            currentActionCoroutine = null;
+            if (proceduralAnimator != null)
+                proceduralAnimator.EndAction();
+            ClampInsideArena();
+            OnActionCompleted?.Invoke(action, landed);
+        }
+
+        private void ClampInsideArena()
+        {
+            Vector3 center = arenaCenter != null ? arenaCenter.position : Vector3.zero;
+            Vector3 pos = transform.position;
+            bool snapped = false;
+
+            if (pos.y < center.y - 4f)
+            {
+                pos.y = center.y + 0.1f;
+                snapped = true;
+            }
+
+            Vector3 flat = new Vector3(pos.x - center.x, 0f, pos.z - center.z);
+            float maxR = Mathf.Max(5f, arenaRadius);
+            if (flat.magnitude > maxR)
+            {
+                flat = flat.normalized * maxR;
+                pos.x = center.x + flat.x;
+                pos.z = center.z + flat.z;
+                snapped = true;
+            }
+
+            if (snapped && characterController != null)
+            {
+                bool wasEnabled = characterController.enabled;
+                characterController.enabled = false;
+                transform.position = pos;
+                characterController.enabled = wasEnabled;
+            }
+            else if (snapped)
+            {
+                transform.position = pos;
+            }
+        }
+
+        private void FaceTarget(Vector3 worldPos, float dt)
+        {
+            Vector3 direction = worldPos - transform.position;
+            direction.y = 0f;
+            if (direction.sqrMagnitude < 0.0001f)
+                return;
+
+            Quaternion targetRot = Quaternion.LookRotation(direction.normalized);
+            transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, dt * rotationSpeed);
         }
 
         private IEnumerator IdleOrStrafe()
         {
-            // Repositioning/circling behavior - simple movement around player
-            Vector3 targetPosition = playerTransform.position + Random.insideUnitSphere * 5f;
-            targetPosition.y = transform.position.y; // Keep same height
-
-            while (Vector3.Distance(transform.position, targetPosition) > 0.5f)
+            if (playerTransform == null)
             {
-                Vector3 direction = (targetPosition - transform.position).normalized;
-                characterController.SimpleMove(direction * moveSpeed);
-                transform.LookAt(targetPosition);
+                yield return new WaitForSeconds(0.4f);
+                yield break;
+            }
+
+            float strafeSign = UnityEngine.Random.value < 0.5f ? -1f : 1f;
+            float duration = 0.65f;
+            float elapsed = 0f;
+
+            while (elapsed < duration)
+            {
+                Vector3 toPlayer = playerTransform.position - transform.position;
+                toPlayer.y = 0f;
+                float dist = toPlayer.magnitude;
+                Vector3 forward = dist > 0.01f ? toPlayer / dist : transform.forward;
+                Vector3 right = Vector3.Cross(Vector3.up, forward);
+
+                Vector3 moveDir = right * strafeSign;
+                if (dist > attackRange * 2.2f)
+                    moveDir += forward * 0.7f;
+                else if (dist < attackRange * 0.8f)
+                    moveDir -= forward * 0.5f;
+
+                moveDir.Normalize();
+                if (characterController != null && characterController.enabled)
+                {
+                    characterController.SimpleMove(moveDir * moveSpeed * 0.85f);
+                }
+
+                FaceTarget(playerTransform.position, Time.deltaTime);
+                elapsed += Time.deltaTime;
                 yield return null;
             }
         }
 
         private IEnumerator ClawSwipe()
         {
-            // Fast melee sweep - 14f damage
+            if (proceduralAnimator != null)
+                proceduralAnimator.TriggerAction(BossAction.ClawSwipe, 0.55f);
+
+            if (playerTransform != null)
+                FaceTarget(playerTransform.position, 0.15f);
+
+            yield return new WaitForSeconds(0.16f);
+
+            if (CombatVFXManager.Instance != null)
+                CombatVFXManager.Instance.PlaySlashArc(transform.position + Vector3.up * 2.1f, transform.rotation * Quaternion.Euler(0f, 0f, 16f), 6.2f, new Color(1f, 0.55f, 0.2f), 0.28f);
+
             if (clawSwipeHitbox != null)
             {
-                Vector3 hitDirection = playerTransform.position - transform.position;
-                hitDirection.y = 0f; // Keep horizontal
-                hitDirection.Normalize();
-
                 clawSwipeHitbox.Activate(14f, false, gameObject);
-                yield return new WaitForSeconds(0.2f); // Duration of attack
+                yield return new WaitForSeconds(0.22f);
+                if (clawSwipeHitbox.LandedHit)
+                    currentActionLandedHit = true;
                 clawSwipeHitbox.Deactivate();
             }
+            else
+            {
+                yield return new WaitForSeconds(0.22f);
+            }
+
+            yield return new WaitForSeconds(0.18f);
         }
 
         private IEnumerator CrushingBite()
         {
-            // Heavy slam/bite - 28f damage with shockwave if KineticFissureAura is active
+            if (proceduralAnimator != null)
+                proceduralAnimator.TriggerAction(BossAction.CrushingBite, 0.95f);
+
+            if (CombatAudioManager.Instance != null)
+                CombatAudioManager.Instance.PlayDragonRoar();
+
+            if (playerTransform != null)
+                FaceTarget(playerTransform.position, 0.25f);
+
+            yield return new WaitForSeconds(0.38f);
+
             if (crushingBiteHitbox != null)
             {
-                Vector3 hitDirection = playerTransform.position - transform.position;
-                hitDirection.y = 0f; // Keep horizontal
-                hitDirection.Normalize();
-
                 crushingBiteHitbox.Activate(28f, false, gameObject);
-                yield return new WaitForSeconds(0.3f); // Duration of attack
+                yield return new WaitForSeconds(0.28f);
+                if (crushingBiteHitbox.LandedHit)
+                    currentActionLandedHit = true;
                 crushingBiteHitbox.Deactivate();
-
-                // Trigger radial shockwave if KineticFissureAura is active
-                if (kineticFissureAuraActive)
-                {
-                    yield return StartCoroutine(TriggerRadialShockwave(5.0f));
-                }
             }
+            else
+            {
+                yield return new WaitForSeconds(0.28f);
+            }
+
+            float shockRadius = kineticFissureAuraActive ? 9.5f : 5.5f;
+            Color shockColor = kineticFissureAuraActive ? new Color(0.69f, 0.15f, 1f) : new Color(0f, 0.94f, 1f);
+            if (CombatVFXManager.Instance != null)
+                CombatVFXManager.Instance.PlayShockwave(transform.position + transform.forward * 2.5f, shockRadius, shockColor);
+            if (CombatAudioManager.Instance != null)
+                CombatAudioManager.Instance.PlayShockwave();
+
+            if (kineticFissureAuraActive)
+            {
+                TriggerRadialShockwave(shockRadius);
+            }
+
+            yield return new WaitForSeconds(0.25f);
         }
 
         private IEnumerator WingedPounce()
         {
-            // Gap-closing lunge - 20f damage
+            if (proceduralAnimator != null)
+                proceduralAnimator.TriggerAction(BossAction.WingedPounce, 0.65f);
+
+            Vector3 targetPos = playerTransform != null
+                ? playerTransform.position
+                : transform.position + transform.forward * 10f;
+            targetPos.y = transform.position.y;
+
+            Vector3 startPos = transform.position;
+            Vector3 lungeDir = targetPos - startPos;
+            float totalDistance = Mathf.Min(lungeDir.magnitude, 20f);
+            Vector3 normalizedDir = totalDistance > 0.01f ? lungeDir.normalized : transform.forward;
+            float duration = 0.5f;
+            float lungeSpeed = totalDistance / duration;
+
             if (wingedPounceHitbox != null)
+                wingedPounceHitbox.Activate(20f, false, gameObject);
+
+            float elapsed = 0f;
+            while (elapsed < duration)
             {
-                Vector3 targetPosition = playerTransform.position;
-                targetPosition.y = transform.position.y; // Keep same height
+                FaceTarget(transform.position + normalizedDir, Time.deltaTime);
 
-                // Move towards player with a lunge motion
-                float startTime = Time.time;
-                float duration = 0.5f;
-                Vector3 startPosition = transform.position;
-
-                while (Time.time - startTime < duration)
+                if (characterController != null && characterController.enabled)
                 {
-                    float t = (Time.time - startTime) / duration;
-                    transform.position = Vector3.Lerp(startPosition, targetPosition, t);
-                    transform.LookAt(targetPosition);
-                    yield return null;
+                    characterController.Move(normalizedDir * lungeSpeed * Time.deltaTime);
+                }
+                else
+                {
+                    transform.position += normalizedDir * lungeSpeed * Time.deltaTime;
                 }
 
-                // Execute attack at end position
-                wingedPounceHitbox.Activate(20f, false, gameObject);
-                yield return new WaitForSeconds(0.1f); // Duration of attack
+                elapsed += Time.deltaTime;
+                yield return null;
+            }
+
+            if (CombatVFXManager.Instance != null)
+                CombatVFXManager.Instance.PlayPounceLanding(transform.position);
+            if (CombatAudioManager.Instance != null)
+                CombatAudioManager.Instance.PlayShockwave();
+
+            if (wingedPounceHitbox != null)
+            {
+                yield return new WaitForSeconds(0.12f);
+                if (wingedPounceHitbox.LandedHit)
+                    currentActionLandedHit = true;
                 wingedPounceHitbox.Deactivate();
+            }
+            else
+            {
+                yield return new WaitForSeconds(0.12f);
             }
         }
 
         private IEnumerator TailWhipSweep()
         {
-            // Wide anti-dodge flank sweep - 22f damage
+            if (proceduralAnimator != null)
+                proceduralAnimator.TriggerAction(BossAction.TailWhipSweep, 0.65f);
+
+            yield return new WaitForSeconds(0.18f);
+
+            if (CombatVFXManager.Instance != null)
+            {
+                CombatVFXManager.Instance.PlayTailSweepVFX(transform.position, 9.5f);
+                CombatVFXManager.Instance.PlaySlashArc(transform.position + Vector3.up * 1.6f, transform.rotation * Quaternion.Euler(0f, 90f, 0f), 9.6f, new Color(1f, 0.2f, 0.18f), 0.36f);
+            }
+
+            float elapsed = 0f;
+            if (tailWhipSweepHitbox != null)
+                tailWhipSweepHitbox.Activate(22f, false, gameObject);
+
+            while (elapsed < 0.35f)
+            {
+                if (playerTransform != null)
+                    FaceTarget(playerTransform.position, Time.deltaTime * 0.6f);
+                elapsed += Time.deltaTime;
+                yield return null;
+            }
+
             if (tailWhipSweepHitbox != null)
             {
-                Vector3 hitDirection = playerTransform.position - transform.position;
-                hitDirection.y = 0f; // Keep horizontal
-                hitDirection.Normalize();
-
-                tailWhipSweepHitbox.Activate(22f, false, gameObject);
-                yield return new WaitForSeconds(0.4f); // Duration of attack
+                if (tailWhipSweepHitbox.LandedHit)
+                    currentActionLandedHit = true;
                 tailWhipSweepHitbox.Deactivate();
             }
+
+            yield return new WaitForSeconds(0.15f);
         }
 
         private IEnumerator ObsidianAegis()
         {
-            // Raises armored wings for 1.0f seconds; deflects incoming Projectile via Reflect(...)
-            float duration = 1.0f;
-            float startTime = Time.time;
+            if (proceduralAnimator != null)
+                proceduralAnimator.TriggerAction(BossAction.ObsidianAegis, 1.0f);
 
-            while (Time.time - startTime < duration)
+            isAegisActive = true;
+            if (healthComponent != null)
+                healthComponent.SetInvulnerable(true);
+
+            float duration = 1.0f;
+            float elapsed = 0f;
+
+            while (elapsed < duration)
             {
-                // In a real implementation, this would involve visual effects and possibly
-                // projectile deflection logic here, but for now we just wait
+                if (playerTransform != null)
+                    FaceTarget(playerTransform.position, Time.deltaTime);
+
+                DeflectNearbyProjectiles();
+                elapsed += Time.deltaTime;
                 yield return null;
+            }
+
+            isAegisActive = false;
+            if (healthComponent != null)
+                healthComponent.SetInvulnerable(false);
+        }
+
+        private void DeflectNearbyProjectiles()
+        {
+            Collider[] colliders = Physics.OverlapSphere(transform.position + Vector3.up * 2.0f, aegisReflectRadius);
+            for (int i = 0; i < colliders.Length; i++)
+            {
+                Projectile projectile = colliders[i].GetComponent<Projectile>();
+                if (projectile == null || projectile.Owner == gameObject)
+                    continue;
+
+                Vector3 reflectDir = -projectile.Velocity;
+                if (playerTransform != null)
+                {
+                    Vector3 aimPoint = playerTransform.position + Vector3.up * 1.0f;
+                    reflectDir = (aimPoint - projectile.transform.position).normalized;
+                }
+
+                projectile.Reflect(reflectDir, gameObject);
+                currentActionReflectedProjectile = true;
+
+                if (CombatVFXManager.Instance != null)
+                    CombatVFXManager.Instance.PlayAegisReflect(projectile.transform.position);
+                if (CombatAudioManager.Instance != null)
+                    CombatAudioManager.Instance.PlayDeflect();
             }
         }
 
-        private IEnumerator TriggerRadialShockwave(float radius)
+        private void TriggerRadialShockwave(float radius)
         {
-            // Create radial shockwave effect at boss position
+            shockwaveTargetsHit.Clear();
             Collider[] hitColliders = Physics.OverlapSphere(transform.position, radius, hitboxLayerMask);
-            foreach (Collider hit in hitColliders)
-            {
-                IDamageable damageable = hit.GetComponent<IDamageable>();
-                if (damageable != null)
-                {
-                    Vector3 direction = hit.transform.position - transform.position;
-                    direction.y = 0f; // Keep horizontal
-                    float distance = direction.magnitude;
-                    direction.Normalize();
-                    float damage = Mathf.Max(0, 15f - distance); // Damage decreases with distance
-                    damageable.TakeDamage(damage, hit.transform.position, false);
-                }
-            }
 
-            yield return null; // Just a frame for effect
+            for (int i = 0; i < hitColliders.Length; i++)
+            {
+                Collider hit = hitColliders[i];
+                if (hit.gameObject == gameObject || hit.transform.IsChildOf(transform))
+                    continue;
+
+                IDamageable damageable = hit.GetComponentInParent<IDamageable>();
+                if (damageable == null || damageable == (IDamageable)healthComponent || shockwaveTargetsHit.Contains(damageable))
+                    continue;
+
+                shockwaveTargetsHit.Add(damageable);
+                float distance = Vector3.Distance(transform.position, hit.transform.position);
+                float falloff = Mathf.Clamp01(1f - distance / radius);
+                float damage = Mathf.Lerp(8f, 18f, falloff);
+                damageable.TakeDamage(damage, hit.ClosestPoint(transform.position), false);
+                currentActionLandedHit = true;
+            }
+        }
+
+        private void HandlePlayerDamaged(float amount)
+        {
+            if (isBusy)
+                currentActionLandedHit = true;
         }
 
         private void OnMutationLevelChanged(MutationType type, float level)
         {
             if (type == MutationType.KineticFissureAura)
             {
-                kineticFissureAuraActive = level > 0f;
+                kineticFissureAuraActive = level >= 0.35f;
             }
         }
 
         public void SetAlive(bool alive)
         {
             isAlive = alive;
+        }
+
+        public void ResetBoss(Vector3 spawnPos)
+        {
+            if (currentActionCoroutine != null)
+            {
+                StopCoroutine(currentActionCoroutine);
+                currentActionCoroutine = null;
+            }
+
+            if (clawSwipeHitbox != null) clawSwipeHitbox.Deactivate();
+            if (crushingBiteHitbox != null) crushingBiteHitbox.Deactivate();
+            if (wingedPounceHitbox != null) wingedPounceHitbox.Deactivate();
+            if (tailWhipSweepHitbox != null) tailWhipSweepHitbox.Deactivate();
+
+            if (characterController != null)
+            {
+                bool wasEnabled = characterController.enabled;
+                characterController.enabled = false;
+                transform.position = spawnPos;
+                characterController.enabled = wasEnabled;
+            }
+            else
+            {
+                transform.position = spawnPos;
+            }
+
+            if (healthComponent != null)
+                healthComponent.ResetHealth();
+
+            isBusy = false;
+            isAlive = true;
+            isAegisActive = false;
+            kineticFissureAuraActive = false;
+            currentActionLandedHit = false;
+            currentActionReflectedProjectile = false;
         }
     }
 }

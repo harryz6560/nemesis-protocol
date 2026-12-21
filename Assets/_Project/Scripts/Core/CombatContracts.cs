@@ -119,6 +119,7 @@ namespace NemesisProtocol.Core
     /// Decoupled static event bus so Player, HabitTracker, BossAgent, MutationController,
     /// and TelemetryHUD never need hard inspector references to each other.
     /// </summary>
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
     public static class CombatEvents
     {
         public static event Action<DodgeDirection> OnPlayerDodged;
