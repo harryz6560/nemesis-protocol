@@ -158,7 +158,7 @@ namespace NemesisProtocol.EditorTools
             }
 
             SimpleFollowCamera cam = BuildCamera(primaryPlayer.root.transform, primaryBoss.root.transform, primaryBoss.root.transform.parent);
-            BuildManagers(primaryPlayer.root.transform, primaryBoss.root.transform, cam);
+            BuildManagers(primaryPlayer.root.transform, primaryBoss.root.transform, cam, art, mats.stone);
             BuildUI(primaryPlayer.health, primaryBoss.health, primaryPlayer.controller, primaryBoss.agent, primaryBoss.habitTracker, primaryFloorRenderer, showTitleScreen: !trainingMode);
 
             EditorSceneManager.SaveScene(scene, scenePath);
@@ -190,8 +190,19 @@ namespace NemesisProtocol.EditorTools
             if (darkStoneMat.HasProperty("_BaseMap")) darkStoneMat.SetTexture("_BaseMap", art.stoneAlbedo);
             if (darkStoneMat.HasProperty("_BumpMap")) { darkStoneMat.SetTexture("_BumpMap", art.stoneNormal); darkStoneMat.EnableKeyword("_NORMALMAP"); }
 
-            Material floorMat = GetOrCreateShaderMaterial(MaterialsFolder + "/M_ArenaHeatmap.mat", "NemesisProtocol/ArenaHeatmap", new Color(0.12f, 0.12f, 0.16f));
+            Material floorMat = GetOrCreateShaderMaterial(MaterialsFolder + "/M_ArenaHeatmap.mat", "NemesisProtocol/ArenaHeatmap", new Color(0.38f, 0.39f, 0.46f));
             if (floorMat.HasProperty("_ArenaRadius")) floorMat.SetFloat("_ArenaRadius", ArenaRadius);
+            if (floorMat.HasProperty("_BaseMap")) floorMat.SetTexture("_BaseMap", art.stoneAlbedo);
+            if (floorMat.HasProperty("_NormalMap")) floorMat.SetTexture("_NormalMap", art.stoneNormal);
+            if (floorMat.HasProperty("_RuneColor")) floorMat.SetColor("_RuneColor", new Color(0f, 0.92f, 1.2f));
+
+            Material wingMat = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_DragonWing.mat", new Color(0.85f, 0.72f, 0.68f), smoothness: 0.34f);
+            if (wingMat.HasProperty("_BaseMap")) wingMat.SetTexture("_BaseMap", art.wingAlbedo);
+            if (wingMat.HasProperty("_BumpMap")) { wingMat.SetTexture("_BumpMap", art.wingNormal); wingMat.EnableKeyword("_NORMALMAP"); }
+
+            Material bladeMat = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_HunterBlade.mat", Color.white, emissive: true, emissionIntensity: 2.2f, metallic: 0.90f, smoothness: 0.88f);
+            if (bladeMat.HasProperty("_BaseMap")) bladeMat.SetTexture("_BaseMap", art.bladeAlbedo);
+            if (bladeMat.HasProperty("_EmissionMap")) bladeMat.SetTexture("_EmissionMap", art.bladeAlbedo);
 
             Material aegisMat = GetOrCreateShaderMaterial(MaterialsFolder + "/M_ObsidianAegis.mat", "NemesisProtocol/ObsidianAegisShield", new Color(1.0f, 0.48f, 0.16f));
 
@@ -200,20 +211,20 @@ namespace NemesisProtocol.EditorTools
                 skybox = skyMat,
                 floor = floorMat,
                 dragon = dragonMat,
-                dragonWing = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_DragonWing.mat", new Color(0.11f, 0.06f, 0.10f), smoothness: 0.32f),
-                dragonCore = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_DragonCore.mat", new Color(0.0f, 0.94f, 1.0f), emissive: true, emissionIntensity: 5.0f),
-                dragonEye = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_DragonEye.mat", new Color(1.0f, 0.72f, 0.15f), emissive: true, emissionIntensity: 6.0f),
-                hunterArmor = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_HunterArmor.mat", new Color(0.28f, 0.31f, 0.38f), metallic: 0.78f, smoothness: 0.62f),
-                hunterCloak = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_HunterCloak.mat", new Color(0.30f, 0.06f, 0.09f), smoothness: 0.18f),
-                hunterBlade = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_HunterBlade.mat", new Color(0.45f, 0.90f, 1.0f), emissive: true, emissionIntensity: 2.8f, metallic: 0.92f, smoothness: 0.88f),
+                dragonWing = wingMat,
+                dragonCore = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_DragonCore.mat", new Color(0.0f, 0.94f, 1.0f), emissive: true, emissionIntensity: 5.5f),
+                dragonEye = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_DragonEye.mat", new Color(0.1f, 0.94f, 1.0f), emissive: true, emissionIntensity: 6.5f),
+                hunterArmor = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_HunterArmor.mat", new Color(0.32f, 0.35f, 0.42f), metallic: 0.82f, smoothness: 0.65f),
+                hunterCloak = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_HunterCloak.mat", new Color(0.36f, 0.06f, 0.08f), smoothness: 0.18f),
+                hunterBlade = bladeMat,
                 stone = stoneMat,
                 darkStone = darkStoneMat,
                 projectile = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_CrossbowBolt.mat", new Color(0.0f, 0.94f, 1.0f), emissive: true, emissionIntensity: 5.2f),
                 tail = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_HunterTail.mat", new Color(1.0f, 0.22f, 0.18f), emissive: true, emissionIntensity: 4.6f),
                 aegis = aegisMat,
                 brazierMetal = GetOrCreateUrpLitMaterial(MaterialsFolder + "/M_BrazierMetal.mat", new Color(0.18f, 0.16f, 0.15f), metallic: 0.88f, smoothness: 0.50f),
-                flameParticle = GetOrCreateParticleMaterial(MaterialsFolder + "/M_FlameParticle.mat", additive: true),
-                ashParticle = GetOrCreateParticleMaterial(MaterialsFolder + "/M_AshParticle.mat", additive: false)
+                flameParticle = GetOrCreateParticleMaterial(MaterialsFolder + "/M_FlameParticle.mat", additive: true, art.softParticle),
+                ashParticle = GetOrCreateParticleMaterial(MaterialsFolder + "/M_AshParticle.mat", additive: false, art.softParticle)
             };
         }
 
@@ -258,9 +269,9 @@ namespace NemesisProtocol.EditorTools
 
             if (!profile.TryGet(out Bloom bloom)) bloom = profile.Add<Bloom>(true);
             bloom.active = true;
-            bloom.threshold.Override(0.95f);
-            bloom.intensity.Override(0.72f);
-            bloom.scatter.Override(0.68f);
+            bloom.threshold.Override(1.08f);
+            bloom.intensity.Override(0.45f);
+            bloom.scatter.Override(0.62f);
 
             if (!profile.TryGet(out Tonemapping tone)) tone = profile.Add<Tonemapping>(true);
             tone.active = true;
@@ -373,12 +384,42 @@ namespace NemesisProtocol.EditorTools
                 }
             }
 
+            // Ground rolling mist + ambient drifting ash/embers
             if (includeAmbience)
             {
                 BuildAmbientAsh(parent, mats.ashParticle);
+                BuildGroundMist(parent, mats.ashParticle);
             }
 
             return floorRenderer;
+        }
+
+        private static void BuildGroundMist(Transform parent, Material mistMat)
+        {
+            GameObject go = new GameObject("GroundMist");
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = new Vector3(0f, 0.9f, 0f);
+
+            ParticleSystem ps = go.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(6f, 10f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.2f, 0.6f);
+            main.startSize = new ParticleSystem.MinMaxCurve(7f, 12f);
+            main.startColor = new Color(0.30f, 0.38f, 0.54f, 0.045f);
+            main.maxParticles = 38;
+            main.prewarm = true;
+
+            var emission = ps.emission;
+            emission.rateOverTime = 5f;
+
+            var shape = ps.shape;
+            shape.shapeType = ParticleSystemShapeType.Circle;
+            shape.radius = ArenaRadius * 0.85f;
+            shape.rotation = new Vector3(90f, 0f, 0f);
+
+            ParticleSystemRenderer r = go.GetComponent<ParticleSystemRenderer>();
+            r.material = mistMat;
+            r.shadowCastingMode = ShadowCastingMode.Off;
         }
 
         private static void BuildBrazier(Transform parent, Vector3 localPos, Mesh bowlMesh, MaterialPalette mats, bool includeLight)
@@ -511,22 +552,46 @@ namespace NemesisProtocol.EditorTools
 
             List<Renderer> armorRenderers = new List<Renderer>();
             armorRenderers.Add(CreateMeshObject("HunterTorso", art.hunterTorso, mats.hunterArmor, bodyPivot, Vector3.zero, Quaternion.identity, Vector3.one).GetComponent<Renderer>());
-            armorRenderers.Add(CreateMeshObject("LeftPauldron", art.obsidianSpike, mats.hunterArmor, bodyPivot, new Vector3(-0.46f, 0.32f, 0f), Quaternion.Euler(0f, 0f, 52f), new Vector3(0.55f, 0.36f, 0.55f)).GetComponent<Renderer>());
-            armorRenderers.Add(CreateMeshObject("RightPauldron", art.obsidianSpike, mats.hunterArmor, bodyPivot, new Vector3(0.46f, 0.32f, 0f), Quaternion.Euler(0f, 0f, -52f), new Vector3(0.55f, 0.36f, 0.55f)).GetComponent<Renderer>());
+            armorRenderers.Add(CreateMeshObject("LeftPauldron", art.obsidianCluster, mats.hunterArmor, bodyPivot, new Vector3(-0.46f, 0.34f, 0f), Quaternion.Euler(0f, 0f, 52f), new Vector3(0.34f, 0.24f, 0.34f)).GetComponent<Renderer>());
+            armorRenderers.Add(CreateMeshObject("RightPauldron", art.obsidianCluster, mats.hunterArmor, bodyPivot, new Vector3(0.46f, 0.34f, 0f), Quaternion.Euler(0f, 0f, -52f), new Vector3(0.34f, 0.24f, 0.34f)).GetComponent<Renderer>());
             armorRenderers.Add(CreateMeshObject("HunterHelm", art.hunterHelm, mats.hunterArmor, bodyPivot, new Vector3(0f, 0.68f, 0f), Quaternion.identity, Vector3.one).GetComponent<Renderer>());
-            CreateVisualPart(PrimitiveType.Cube, "VisorGlow", bodyPivot, new Vector3(0f, 0.72f, 0.24f), new Vector3(0.26f, 0.06f, 0.06f), mats.dragonCore);
+            CreateVisualPart(PrimitiveType.Cube, "VisorGlow", bodyPivot, new Vector3(0f, 0.72f, 0.24f), new Vector3(0.24f, 0.05f, 0.06f), mats.dragonCore);
 
-            // Flowing tattered crimson cloak
+            // Articulated armored legs + arms
+            Transform leftLegPivot = new GameObject("LeftLegPivot").transform;
+            leftLegPivot.SetParent(root.transform, false);
+            leftLegPivot.localPosition = new Vector3(-0.18f, 0.85f, 0f);
+            armorRenderers.Add(CreateMeshObject("LeftLeg", art.hunterLeg, mats.hunterArmor, leftLegPivot, Vector3.zero, Quaternion.identity, Vector3.one).GetComponent<Renderer>());
+
+            Transform rightLegPivot = new GameObject("RightLegPivot").transform;
+            rightLegPivot.SetParent(root.transform, false);
+            rightLegPivot.localPosition = new Vector3(0.18f, 0.85f, 0f);
+            armorRenderers.Add(CreateMeshObject("RightLeg", art.hunterLeg, mats.hunterArmor, rightLegPivot, Vector3.zero, Quaternion.identity, Vector3.one).GetComponent<Renderer>());
+
+            armorRenderers.Add(CreateMeshObject("LeftArm", art.hunterArm, mats.hunterArmor, bodyPivot, new Vector3(-0.44f, 0.34f, 0.04f), Quaternion.Euler(-28f, 0f, 12f), Vector3.one).GetComponent<Renderer>());
+            armorRenderers.Add(CreateMeshObject("RightArm", art.hunterArm, mats.hunterArmor, bodyPivot, new Vector3(0.44f, 0.34f, 0.04f), Quaternion.Euler(-18f, 0f, -12f), Vector3.one).GetComponent<Renderer>());
+
+            // Flowing tattered crimson cloak + twin fluttering neck scarf ribbons
             Transform cloakPivot = new GameObject("CloakPivot").transform;
             cloakPivot.SetParent(bodyPivot, false);
             cloakPivot.localPosition = new Vector3(0f, 0.44f, -0.22f);
             CreateMeshObject("TatteredCloak", art.hunterCloak, mats.hunterCloak, cloakPivot, Vector3.zero, Quaternion.identity, Vector3.one);
 
+            Transform scarfLeftPivot = new GameObject("ScarfLeftPivot").transform;
+            scarfLeftPivot.SetParent(bodyPivot, false);
+            scarfLeftPivot.localPosition = new Vector3(-0.14f, 0.56f, -0.18f);
+            CreateMeshObject("ScarfLeft", art.hunterScarf, mats.hunterCloak, scarfLeftPivot, Vector3.zero, Quaternion.identity, Vector3.one);
+
+            Transform scarfRightPivot = new GameObject("ScarfRightPivot").transform;
+            scarfRightPivot.SetParent(bodyPivot, false);
+            scarfRightPivot.localPosition = new Vector3(0.14f, 0.56f, -0.18f);
+            CreateMeshObject("ScarfRight", art.hunterScarf, mats.hunterCloak, scarfRightPivot, Vector3.zero, Quaternion.identity, Vector3.one * 0.85f);
+
             // Sculpted Runed Greatsword
             Transform swordPivot = new GameObject("SwordPivot").transform;
             swordPivot.SetParent(bodyPivot, false);
             swordPivot.localPosition = new Vector3(0.50f, 0.14f, 0.22f);
-            CreateVisualPart(PrimitiveType.Cube, "Crossguard", swordPivot, new Vector3(0f, 0f, 0.08f), new Vector3(0.46f, 0.08f, 0.09f), mats.brazierMetal);
+            CreateVisualPart(PrimitiveType.Cube, "Crossguard", swordPivot, new Vector3(0f, 0f, 0.08f), new Vector3(0.52f, 0.09f, 0.10f), mats.brazierMetal);
             CreateMeshObject("RunedGreatsword", art.greatswordBlade, mats.hunterBlade, swordPivot, new Vector3(0f, 0f, 0.12f), Quaternion.identity, Vector3.one);
 
             // Sculpted Arcane Wrist-Crossbow
@@ -555,8 +620,12 @@ namespace NemesisProtocol.EditorTools
             HunterProceduralAnimator hunterAnim = root.AddComponent<HunterProceduralAnimator>();
             SetRef(hunterAnim, "playerController", controller);
             SetRef(hunterAnim, "bodyPivot", bodyPivot);
+            SetRef(hunterAnim, "leftLegPivot", leftLegPivot);
+            SetRef(hunterAnim, "rightLegPivot", rightLegPivot);
             SetRef(hunterAnim, "swordPivot", swordPivot);
             SetRef(hunterAnim, "cloakPivot", cloakPivot);
+            SetRef(hunterAnim, "scarfLeftPivot", scarfLeftPivot);
+            SetRef(hunterAnim, "scarfRightPivot", scarfRightPivot);
             SetRef(hunterAnim, "crossbowPivot", crossbowPivot);
             SetObjectArray(hunterAnim, "armorRenderers", armorRenderers.ToArray());
 
@@ -591,65 +660,112 @@ namespace NemesisProtocol.EditorTools
 
             Transform chestCore = CreateVisualPart(PrimitiveType.Sphere, "ChestFissureCore", bodyPivot, new Vector3(0f, -0.35f, 1.85f), new Vector3(1.55f, 1.35f, 1.15f), mats.dragonCore).transform;
 
-            // 4 sculpted clawed legs
+            // 4 articulated quadruped legs with upper thigh, lower shin, and splayed clawed talons
             Vector3[] legPositions =
             {
-                new Vector3(-1.55f, -1.25f, 1.55f), new Vector3(1.55f, -1.25f, 1.55f),
-                new Vector3(-1.60f, -1.25f, -1.85f), new Vector3(1.60f, -1.25f, -1.85f)
+                new Vector3(-1.60f, -0.35f, 1.65f), new Vector3(1.60f, -0.35f, 1.65f),
+                new Vector3(-1.68f, -0.35f, -1.90f), new Vector3(1.68f, -0.35f, -1.90f)
             };
+            Transform[] legPivots = new Transform[4];
             for (int l = 0; l < legPositions.Length; l++)
             {
-                obsidianRenderers.Add(CreateMeshObject($"Leg_{l}", art.dragonLeg, mats.dragon, bodyPivot, legPositions[l], Quaternion.identity, Vector3.one).GetComponent<Renderer>());
+                Transform lp = new GameObject($"LegPivot_{l}").transform;
+                lp.SetParent(bodyPivot, false);
+                lp.localPosition = legPositions[l];
+                legPivots[l] = lp;
+                obsidianRenderers.Add(CreateMeshObject($"LegUpper_{l}", art.dragonLegUpper, mats.dragon, lp, Vector3.zero, Quaternion.identity, Vector3.one).GetComponent<Renderer>());
+                obsidianRenderers.Add(CreateMeshObject($"LegLower_{l}", art.dragonLegLower, mats.dragon, lp, new Vector3(0f, -1.3f, -0.4f), Quaternion.identity, Vector3.one).GetComponent<Renderer>());
+                obsidianRenderers.Add(CreateMeshObject($"ClawFoot_{l}", art.dragonClawFoot, mats.dragon, lp, new Vector3(0f, -2.45f, 0.05f), Quaternion.identity, Vector3.one).GetComponent<Renderer>());
             }
 
-            // 5 sculpted obsidian crystal dorsal spikes
-            Transform[] dorsalSpikes = new Transform[5];
-            for (int s = 0; s < dorsalSpikes.Length; s++)
+            // 5 sculpted obsidian crystal armor clusters along spine & shoulders
+            Transform[] dorsalSpikes = new Transform[7];
+            for (int s = 0; s < 5; s++)
             {
                 GameObject spike = CreateMeshObject($"ObsidianSpike_{s}", art.obsidianSpike, mats.dragon, bodyPivot,
-                    new Vector3(0f, 1.45f, 1.75f - s * 1.05f), Quaternion.Euler(-24f, 0f, 0f), Vector3.one * (1.0f - s * 0.08f));
+                    new Vector3(0f, 1.48f, 1.85f - s * 1.05f), Quaternion.Euler(-26f, 0f, 0f), Vector3.one * (1.05f - s * 0.08f));
                 dorsalSpikes[s] = spike.transform;
                 obsidianRenderers.Add(spike.GetComponent<Renderer>());
             }
+            for (int side = 0; side < 2; side++)
+            {
+                float sx = side == 0 ? -1.45f : 1.45f;
+                GameObject cluster = CreateMeshObject(side == 0 ? "L_ShoulderArmor" : "R_ShoulderArmor", art.obsidianCluster, mats.dragon, bodyPivot,
+                    new Vector3(sx, 1.25f, 1.55f), Quaternion.Euler(-12f, 0f, side == 0 ? 32f : -32f), Vector3.one * 0.85f);
+                dorsalSpikes[5 + side] = cluster.transform;
+                obsidianRenderers.Add(cluster.GetComponent<Renderer>());
+            }
 
-            // Articulated curved neck + sculpted horned skull + glowing eyes + jaw
+            // Articulated curved neck + sculpted horned skull + crown horns + fangs + glowing cyan eyes + breath mist
             Transform neckPivot = new GameObject("NeckPivot").transform;
             neckPivot.SetParent(bodyPivot, false);
             neckPivot.localPosition = new Vector3(0f, 0.55f, 2.25f);
             obsidianRenderers.Add(CreateMeshObject("Neck", art.dragonNeck, mats.dragon, neckPivot, Vector3.zero, Quaternion.identity, Vector3.one).GetComponent<Renderer>());
-
-            obsidianRenderers.Add(CreateMeshObject("Head", art.dragonSkull, mats.dragon, neckPivot, new Vector3(0f, 1.82f, 2.2f), Quaternion.identity, Vector3.one).GetComponent<Renderer>());
+            obsidianRenderers.Add(CreateMeshObject("Head", art.dragonSkull, mats.dragon, neckPivot, new Vector3(0f, 1.98f, 2.45f), Quaternion.identity, Vector3.one).GetComponent<Renderer>());
+            CreateMeshObject("UpperFangs", art.dragonFangs, mats.stone, neckPivot, new Vector3(0f, 1.82f, 2.55f), Quaternion.identity, Vector3.one);
 
             for (int side = -1; side <= 1; side += 2)
             {
                 obsidianRenderers.Add(CreateMeshObject(side < 0 ? "LeftHorn" : "RightHorn", art.dragonHorn, mats.dragon, neckPivot,
-                    new Vector3(side * 0.65f, 2.25f, 1.65f), Quaternion.Euler(-8f, side * 22f, side * -12f), Vector3.one).GetComponent<Renderer>());
+                    new Vector3(side * 0.68f, 2.42f, 1.85f), Quaternion.Euler(-8f, side * 24f, side * -14f), Vector3.one).GetComponent<Renderer>());
+                obsidianRenderers.Add(CreateMeshObject(side < 0 ? "LeftCheekHorn" : "RightCheekHorn", art.dragonHornSmall, mats.dragon, neckPivot,
+                    new Vector3(side * 0.86f, 2.02f, 1.90f), Quaternion.Euler(6f, side * 42f, side * -28f), Vector3.one).GetComponent<Renderer>());
                 CreateVisualPart(PrimitiveType.Sphere, side < 0 ? "LeftEye" : "RightEye", neckPivot,
-                    new Vector3(side * 0.64f, 2.02f, 2.75f), new Vector3(0.26f, 0.18f, 0.28f), mats.dragonEye);
+                    new Vector3(side * 0.66f, 2.18f, 3.05f), new Vector3(0.28f, 0.18f, 0.30f), mats.dragonEye);
             }
 
             Transform jawPivot = new GameObject("JawPivot").transform;
             jawPivot.SetParent(neckPivot, false);
-            jawPivot.localPosition = new Vector3(0f, 1.48f, 2.2f);
-            obsidianRenderers.Add(CreateMeshObject("Jaw", art.dragonJaw, mats.dragon, jawPivot, new Vector3(0f, -0.05f, 0.2f), Quaternion.identity, Vector3.one).GetComponent<Renderer>());
+            jawPivot.localPosition = new Vector3(0f, 1.60f, 2.38f);
+            obsidianRenderers.Add(CreateMeshObject("Jaw", art.dragonJaw, mats.dragon, jawPivot, new Vector3(0f, -0.06f, 0.22f), Quaternion.identity, Vector3.one).GetComponent<Renderer>());
+            CreateMeshObject("LowerFangs", art.dragonFangs, mats.stone, jawPivot, new Vector3(0f, 0.04f, 0.25f), Quaternion.Euler(180f, 0f, 0f), Vector3.one * 0.88f);
 
-            // Broad bat-like sculpted wings (~19m wingspan)
+            // Live glowing cyan breath mist exhaling from Vexarion's maw!
+            GameObject breathObj = new GameObject("BreathMist");
+            breathObj.transform.SetParent(neckPivot, false);
+            breathObj.transform.localPosition = new Vector3(0f, 1.78f, 3.95f);
+            ParticleSystem breathPs = breathObj.AddComponent<ParticleSystem>();
+            var bMain = breathPs.main;
+            bMain.startLifetime = new ParticleSystem.MinMaxCurve(0.45f, 1.1f);
+            bMain.startSpeed = new ParticleSystem.MinMaxCurve(2.5f, 6.0f);
+            bMain.startSize = new ParticleSystem.MinMaxCurve(0.35f, 1.15f);
+            bMain.startColor = new Color(0.1f, 0.94f, 1f, 0.65f);
+            bMain.gravityModifier = -0.08f;
+            var bEm = breathPs.emission;
+            bEm.rateOverTime = 16f;
+            var bShape = breathPs.shape;
+            bShape.shapeType = ParticleSystemShapeType.Cone;
+            bShape.angle = 22f;
+            bShape.radius = 0.28f;
+            var bCol = breathPs.colorOverLifetime;
+            bCol.enabled = true;
+            Gradient bg = new Gradient();
+            bg.SetKeys(new[] { new GradientColorKey(new Color(0.3f, 0.95f, 1f), 0f), new GradientColorKey(new Color(0f, 0.55f, 0.9f), 1f) },
+                new[] { new GradientAlphaKey(0.75f, 0f), new GradientAlphaKey(0f, 1f) });
+            bCol.color = bg;
+            ParticleSystemRenderer breathRend = breathObj.GetComponent<ParticleSystemRenderer>();
+            breathRend.material = mats.flameParticle;
+            breathRend.shadowCastingMode = ShadowCastingMode.Off;
+
+            // Broad arched multi-fingered bat wings (~22m wingspan!)
             Transform leftWingPivot = new GameObject("LeftWingPivot").transform;
             leftWingPivot.SetParent(bodyPivot, false);
-            leftWingPivot.localPosition = new Vector3(-1.3f, 1.05f, 0.55f);
-            CreateMeshObject("LeftWing", art.dragonWing, mats.dragonWing, leftWingPivot, Vector3.zero, Quaternion.identity, new Vector3(-1f, 1f, 1f));
+            leftWingPivot.localPosition = new Vector3(-1.35f, 1.1f, 0.65f);
+            CreateMeshObject("LeftWingMembrane", art.dragonWing, mats.dragonWing, leftWingPivot, Vector3.zero, Quaternion.identity, new Vector3(-1f, 1f, 1f));
+            obsidianRenderers.Add(CreateMeshObject("LeftWingBones", art.dragonWingBones, mats.dragon, leftWingPivot, Vector3.zero, Quaternion.identity, new Vector3(-1f, 1f, 1f)).GetComponent<Renderer>());
 
             Transform rightWingPivot = new GameObject("RightWingPivot").transform;
             rightWingPivot.SetParent(bodyPivot, false);
-            rightWingPivot.localPosition = new Vector3(1.3f, 1.05f, 0.55f);
-            CreateMeshObject("RightWing", art.dragonWing, mats.dragonWing, rightWingPivot, Vector3.zero, Quaternion.identity, Vector3.one);
+            rightWingPivot.localPosition = new Vector3(1.35f, 1.1f, 0.65f);
+            CreateMeshObject("RightWingMembrane", art.dragonWing, mats.dragonWing, rightWingPivot, Vector3.zero, Quaternion.identity, Vector3.one);
+            obsidianRenderers.Add(CreateMeshObject("RightWingBones", art.dragonWingBones, mats.dragon, rightWingPivot, Vector3.zero, Quaternion.identity, Vector3.one).GetComponent<Renderer>());
 
-            // Smooth tapering tail + dormant sculpted barbed crimson spearhead blade
+            // Smooth tapering tail + dormant sculpted curved sickle blade (crimson HunterTailIK!)
             Transform tailPivot = new GameObject("TailPivot").transform;
             tailPivot.SetParent(bodyPivot, false);
-            tailPivot.localPosition = new Vector3(0f, -0.2f, -2.85f);
+            tailPivot.localPosition = new Vector3(0f, -0.2f, -2.95f);
             obsidianRenderers.Add(CreateMeshObject("Tail", art.dragonTail, mats.dragon, tailPivot, Vector3.zero, Quaternion.identity, Vector3.one).GetComponent<Renderer>());
-            GameObject hunterTail = CreateMeshObject("HunterTailRoot", art.dragonTailBlade, mats.tail, tailPivot, new Vector3(0f, 0.1f, -7.2f), Quaternion.identity, new Vector3(0.001f, 0.001f, 0.001f));
+            GameObject hunterTail = CreateMeshObject("HunterTailRoot", art.dragonSickleBlade, mats.tail, tailPivot, new Vector3(0f, 0.35f, -7.8f), Quaternion.identity, new Vector3(0.001f, 0.001f, 0.001f));
 
             // Hex-energy Obsidian Aegis shield dome
             GameObject aegisVisual = CreateVisualPart(PrimitiveType.Sphere, "AegisBarrier", bodyPivot, new Vector3(0f, 0.3f, 0.4f), new Vector3(11.5f, 8.2f, 11.5f), mats.aegis);
@@ -673,10 +789,12 @@ namespace NemesisProtocol.EditorTools
             SetRef(dragonAnim, "rightWingPivot", rightWingPivot);
             SetRef(dragonAnim, "tailPivot", tailPivot);
             SetRef(dragonAnim, "chestCore", chestCore);
+            SetObjectArray(dragonAnim, "legPivots", legPivots);
             SetObjectArray(dragonAnim, "dorsalSpikes", dorsalSpikes);
             SetRef(dragonAnim, "playerTransform", player.root.transform);
             SetObjectArray(dragonAnim, "obsidianRenderers", obsidianRenderers.ToArray());
             SetRef(dragonAnim, "aegisShieldVisual", aegisVisual);
+            SetRef(dragonAnim, "breathMist", breathPs);
 
             BossCombatController combat = root.AddComponent<BossCombatController>();
             SetRef(combat, "healthComponent", health);
@@ -815,13 +933,16 @@ namespace NemesisProtocol.EditorTools
             return follow;
         }
 
-        private static void BuildManagers(Transform player, Transform boss, SimpleFollowCamera followCam)
+        private static void BuildManagers(Transform player, Transform boss, SimpleFollowCamera followCam, ProceduralArtGenerator.ArtBundle art, Material debrisMat)
         {
             GameObject mgr = new GameObject("CombatSystems");
             CombatVFXManager vfx = mgr.AddComponent<CombatVFXManager>();
             SetRef(vfx, "playerTransform", player);
             SetRef(vfx, "bossTransform", boss);
             SetRef(vfx, "followCamera", followCam);
+            SetRef(vfx, "debrisMesh", art.rubbleChunk);
+            SetRef(vfx, "fissureDecalMesh", art.crackedGroundDecal);
+            SetRef(vfx, "debrisMaterial", debrisMat);
             mgr.AddComponent<CombatAudioManager>();
         }
 
@@ -877,7 +998,7 @@ namespace NemesisProtocol.EditorTools
             Slider boltCd = CreateSlider(hudGroup.transform, "CrossbowCooldownBar",
                 new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(130f, 32f), new Vector2(220f, 10f), new Color(0f, 0.92f, 1f));
             Text flaskText = CreateText(hudGroup.transform, "FlaskCounter", "FLASKS: 3 / 3 [R]", font, 14,
-                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(345f, 32f), new Vector2(180f, 20f), TextAnchor.MiddleLeft, new Color(1f, 0.35f, 0.45f));
+                new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(430f, 52f), new Vector2(180f, 20f), TextAnchor.MiddleLeft, new Color(1f, 0.35f, 0.45f));
 
             Text controlsHint = CreateText(hudGroup.transform, "ControlsHint",
                 "WASD Move  •  Space Dodge  •  LMB/J Greatsword  •  RMB/K Crossbow  •  R Flask  •  TAB Telemetry  •  ESC Pause", font, 14,
@@ -1149,22 +1270,30 @@ namespace NemesisProtocol.EditorTools
             return mat;
         }
 
-        private static Material GetOrCreateParticleMaterial(string path, bool additive)
+        private static Material GetOrCreateParticleMaterial(string path, bool additive, Texture2D particleTex)
         {
             Material mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+            Shader shader = Shader.Find("NemesisProtocol/SoftParticle");
+            if (shader == null) shader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
+            if (shader == null) shader = Shader.Find("Particles/Standard Unlit");
+
             if (mat == null)
             {
-                Shader shader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
-                if (shader == null) shader = Shader.Find("Particles/Standard Unlit");
                 mat = new Material(shader);
                 AssetDatabase.CreateAsset(mat, path);
             }
-            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
-            mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
-            mat.SetInt("_DstBlend", (int)(additive ? BlendMode.One : BlendMode.OneMinusSrcAlpha));
-            mat.SetInt("_ZWrite", 0);
-            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            else if (mat.shader != shader)
+            {
+                mat.shader = shader;
+            }
+
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
+            if (mat.HasProperty("_Softness")) mat.SetFloat("_Softness", additive ? 2.2f : 2.8f);
+            if (mat.HasProperty("_SrcBlend")) mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetFloat("_DstBlend", (float)(additive ? BlendMode.One : BlendMode.OneMinusSrcAlpha));
             mat.renderQueue = 3000;
+            EditorUtility.SetDirty(mat);
+            AssetDatabase.SaveAssetIfDirty(mat);
             return mat;
         }
 

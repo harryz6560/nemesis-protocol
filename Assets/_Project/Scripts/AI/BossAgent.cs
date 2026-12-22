@@ -240,7 +240,7 @@ namespace NemesisProtocol.AI
             if (bossCombatController != null && !bossCombatController.IsBusy)
             {
                 bossCombatController.Move(new Vector2(moveX, moveZ));
-                if (chosenAction != BossAction.IdleOrStrafe)
+                if (chosenAction != BossAction.IdleOrStrafe && bossCombatController.CanAttack)
                 {
                     habitsAtActionStart = currentHabits;
                     bossCombatController.ExecuteAction(chosenAction, feintDelay);

@@ -33,6 +33,14 @@ namespace NemesisProtocol.Boss
         [Header("Mutation States")]
         [SerializeField] private bool kineticFissureAuraActive = false;
 
+        [Header("Attack Pacing & Cooldowns")]
+        [SerializeField] private float baseAttackCooldown = 1.6f;
+        [SerializeField] private float clawSwipeCooldown = 1.35f;
+        [SerializeField] private float crushingBiteCooldown = 2.35f;
+        [SerializeField] private float wingedPounceCooldown = 2.6f;
+        [SerializeField] private float tailWhipCooldown = 2.0f;
+        [SerializeField] private float aegisCooldown = 3.2f;
+
         private readonly HashSet<IDamageable> shockwaveTargetsHit = new HashSet<IDamageable>();
         private Coroutine currentActionCoroutine;
         private bool isBusy;
@@ -40,8 +48,11 @@ namespace NemesisProtocol.Boss
         private bool isAegisActive;
         private bool currentActionLandedHit;
         private bool currentActionReflectedProjectile;
+        private float nextAttackAllowedTime;
 
         public bool IsBusy => isBusy;
+        public bool IsOnCooldown => Time.time < nextAttackAllowedTime;
+        public bool CanAttack => !isBusy && isAlive && !IsOnCooldown;
         public bool IsAegisActive => isAegisActive;
         public float AttackRange => attackRange;
         public event Action<BossAction, bool> OnActionCompleted;
@@ -139,6 +150,10 @@ namespace NemesisProtocol.Boss
             if (isBusy || !isAlive)
                 return;
 
+            // Enforce fair Souls-like recovery cooldown between offensive moves
+            if (action != BossAction.IdleOrStrafe && IsOnCooldown)
+                return;
+
             if (currentActionCoroutine != null)
             {
                 StopCoroutine(currentActionCoroutine);
@@ -187,12 +202,29 @@ namespace NemesisProtocol.Boss
             }
 
             bool landed = currentActionLandedHit || currentActionReflectedProjectile;
+            if (action != BossAction.IdleOrStrafe)
+            {
+                nextAttackAllowedTime = Time.time + GetCooldownForAction(action);
+            }
             isBusy = false;
             currentActionCoroutine = null;
             if (proceduralAnimator != null)
                 proceduralAnimator.EndAction();
             ClampInsideArena();
             OnActionCompleted?.Invoke(action, landed);
+        }
+
+        private float GetCooldownForAction(BossAction action)
+        {
+            switch (action)
+            {
+                case BossAction.ClawSwipe: return clawSwipeCooldown;
+                case BossAction.CrushingBite: return crushingBiteCooldown;
+                case BossAction.WingedPounce: return wingedPounceCooldown;
+                case BossAction.TailWhipSweep: return tailWhipCooldown;
+                case BossAction.ObsidianAegis: return aegisCooldown;
+                default: return baseAttackCooldown;
+            }
         }
 
         private void ClampInsideArena()
@@ -290,7 +322,10 @@ namespace NemesisProtocol.Boss
             yield return new WaitForSeconds(0.16f);
 
             if (CombatVFXManager.Instance != null)
-                CombatVFXManager.Instance.PlaySlashArc(transform.position + Vector3.up * 2.1f, transform.rotation * Quaternion.Euler(0f, 0f, 16f), 6.2f, new Color(1f, 0.55f, 0.2f), 0.28f);
+            {
+                CombatVFXManager.Instance.PlaySlashArc(transform.position + Vector3.up * 2.2f, transform.rotation * Quaternion.Euler(0f, 0f, 18f), 6.8f, new Color(1f, 0.52f, 0.18f), 0.28f);
+                CombatVFXManager.Instance.PlaySlashArc(transform.position + Vector3.up * 1.8f, transform.rotation * Quaternion.Euler(0f, 12f, -14f), 6.2f, new Color(0.15f, 0.92f, 1f), 0.24f);
+            }
 
             if (clawSwipeHitbox != null)
             {
@@ -570,6 +605,7 @@ namespace NemesisProtocol.Boss
             kineticFissureAuraActive = false;
             currentActionLandedHit = false;
             currentActionReflectedProjectile = false;
+            nextAttackAllowedTime = Time.time + 1.0f;
         }
     }
 }
