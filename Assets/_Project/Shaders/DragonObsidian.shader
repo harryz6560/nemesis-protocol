@@ -93,24 +93,23 @@ Shader "NemesisProtocol/DragonObsidian"
                 float3 n = normalize(mul(nTS, tbn));
                 float3 v = normalize(IN.viewDirWS);
 
-                // Combine baked fissure mask with subtle animated veins
-                float ridge = sin(IN.positionOS.x * 7.5 + sin(IN.positionOS.z * 6.0) * 1.3);
-                float procVein = smoothstep(0.16, 0.015, abs(sin(IN.positionOS.y * 8.5 + ridge * 1.4)));
-                float vein = saturate(maskTex * 1.15 + procVein * 0.45);
-                float fresnel = pow(1.0 - saturate(dot(n, v)), 2.8);
-                float pulse = 0.72 + 0.28 * sin(_Time.y * (2.6 + _AuraProgress * 5.2));
+                // Tight glowing cracks strictly inside the scale gaps (keeps obsidian scales dark & readable)
+                float procVein = smoothstep(0.08, 0.01, abs(sin(IN.positionOS.y * 8.5 + sin(IN.positionOS.x * 6.5) * 1.3)));
+                float vein = saturate(maskTex * 0.72 + procVein * 0.16);
+                float fresnel = pow(1.0 - saturate(dot(n, v)), 3.8);
+                float pulse = 0.78 + 0.22 * sin(_Time.y * (2.4 + _AuraProgress * 4.2));
 
-                half3 baseAlbedo = lerp(_BaseColor.rgb, _ArmorColor.rgb, saturate(_ArmorProgress)) * lerp(half3(1,1,1), texScale, 0.75);
+                half3 baseAlbedo = lerp(_BaseColor.rgb, _ArmorColor.rgb, saturate(_ArmorProgress)) * lerp(half3(0.45, 0.48, 0.54), texScale, 0.85);
                 Light mainLight = GetMainLight();
                 float ndotl = saturate(dot(n, mainLight.direction));
                 half3 h = normalize(mainLight.direction + v);
-                float spec = pow(saturate(dot(n, h)), 34.0) * 0.65;
-                half3 lit = baseAlbedo * (mainLight.color * ndotl + half3(0.22, 0.24, 0.34)) + mainLight.color * spec;
+                float spec = pow(saturate(dot(n, h)), 36.0) * 0.55;
+                half3 lit = baseAlbedo * (mainLight.color * ndotl + half3(0.26, 0.28, 0.36)) + mainLight.color * spec;
 
-                float emissiveStrength = (vein * (0.78 + _AuraProgress * 1.35 + _ArmorProgress * 0.75) + fresnel * (0.48 + _AuraProgress * 0.9)) * pulse;
-                half3 emission = _FissureColor.rgb * emissiveStrength + _FissureColor.rgb * (_TelegraphFlash * 1.9);
+                float emissiveStrength = (vein * (0.55 + _AuraProgress * 0.45 + _ArmorProgress * 0.35) + fresnel * (0.14 + _AuraProgress * 0.18)) * pulse;
+                half3 emission = _FissureColor.rgb * min(emissiveStrength, 1.15) + _FissureColor.rgb * (_TelegraphFlash * 0.38);
 
-                half3 color = lerp(lit + emission, half3(2.4, 2.4, 2.6), saturate(_HitFlash));
+                half3 color = lerp(lit + emission, half3(1.4, 1.4, 1.5), saturate(_HitFlash * 0.65));
                 color = MixFog(color, IN.fogCoord);
                 return half4(color, 1.0);
             }

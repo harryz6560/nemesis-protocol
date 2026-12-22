@@ -22,7 +22,15 @@ Material:
   m_LockedProperties: 
   m_SavedProperties:
     serializedVersion: 3
-    m_TexEnvs: []
+    m_TexEnvs:
+    - _BaseMap:
+        m_Texture: {fileID: 2800000, guid: 01bd54f901fa2d841920c6b36bf40df8, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _NormalMap:
+        m_Texture: {fileID: 2800000, guid: 9a1aa3fccf75b6e4797235cceb34157f, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
     - _ArenaRadius: 45
@@ -30,11 +38,11 @@ Material:
     - _HeatmapRadius: 4
     m_Colors:
     - _AltStoneColor: {r: 0.15999997, g: 0.15999997, b: 0.19999996, a: 1}
-    - _BaseColor: {r: 0.12, g: 0.12, b: 0.16, a: 1}
+    - _BaseColor: {r: 0.38, g: 0.39, b: 0.46, a: 1}
     - _CrackColor: {r: 0.04, g: 0.04, b: 0.059999965, a: 1}
     - _GridColor: {r: 0.23999995, g: 0.23999995, b: 0.28999996, a: 1}
     - _HeatmapCenter: {r: 0, g: 0, b: 0, a: 0}
     - _HeatmapColor: {r: 0, g: 0.94, b: 1, a: 1}
-    - _RuneColor: {r: 0, g: 0.72, b: 0.95, a: 1}
+    - _RuneColor: {r: 0, g: 0.92, b: 1.2, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

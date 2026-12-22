@@ -2,9 +2,9 @@ Shader "NemesisProtocol/ObsidianAegisShield"
 {
     Properties
     {
-        _Color ("Shield Color (HDR)", Color) = (1.0, 0.48, 0.16, 1)
-        _CoreAlpha ("Core Alpha", Range(0, 1)) = 0.18
-        _RimPower ("Rim Power", Range(0.5, 6)) = 2.6
+        _Color ("Shield Color (HDR)", Color) = (1.0, 0.50, 0.15, 1)
+        _CoreAlpha ("Core Alpha", Range(0, 1)) = 0.10
+        _RimPower ("Rim Power", Range(0.5, 6)) = 2.2
     }
 
     SubShader
@@ -42,6 +42,22 @@ Shader "NemesisProtocol/ObsidianAegisShield"
                 float _RimPower;
             CBUFFER_END
 
+            float hexDist(float2 p)
+            {
+                p = abs(p);
+                return max(dot(p, normalize(float2(1.0, 1.73205))), p.x);
+            }
+
+            float hexEdge(float2 uv)
+            {
+                float2 r = float2(1.0, 1.73205);
+                float2 h = r * 0.5;
+                float2 a = fmod(abs(uv), r) - h;
+                float2 b = fmod(abs(uv) - h, r) - h;
+                float2 gv = dot(a, a) < dot(b, b) ? a : b;
+                return smoothstep(0.41, 0.48, hexDist(gv));
+            }
+
             Varyings vert(Attributes IN)
             {
                 Varyings OUT;
@@ -59,16 +75,13 @@ Shader "NemesisProtocol/ObsidianAegisShield"
                 float3 v = normalize(IN.viewDirWS);
                 float fresnel = pow(1.0 - saturate(abs(dot(n, v))), _RimPower);
 
-                // Hex-inspired energy lattice across the shield surface
-                float2 p = IN.positionOS.xz * 7.5 + IN.positionOS.y * 2.5;
-                float lineA = abs(sin(p.x * 1.732 + p.y));
-                float lineB = abs(sin(p.x * 1.732 - p.y));
-                float lineC = abs(sin(p.y * 2.0));
-                float grid = smoothstep(0.18, 0.02, min(lineA, min(lineB, lineC)));
+                // Crisp honeycomb lattice matching the Obsidian Armor Aegis artwork
+                float2 triUV = float2(atan2(IN.positionOS.x, IN.positionOS.z) * 3.8, IN.positionOS.y * 6.5);
+                float edge = hexEdge(triUV * 1.45);
+                float pulse = 0.8 + 0.2 * sin(_Time.y * 7.5 - IN.positionOS.y * 9.0);
 
-                float scan = 0.72 + 0.28 * sin(IN.positionOS.y * 12.0 - _Time.y * 7.5);
-                float intensity = (fresnel * 1.65 + grid * 0.75 + _CoreAlpha) * scan;
-                return half4(_Color.rgb * 1.8 * intensity, saturate(intensity * 0.75));
+                float intensity = (fresnel * 1.9 + edge * 1.35 + _CoreAlpha) * pulse;
+                return half4(_Color.rgb * 2.2 * intensity, saturate(intensity * 0.82));
             }
             ENDHLSL
         }

@@ -4,15 +4,21 @@ using NemesisProtocol.Core;
 namespace NemesisProtocol.Player
 {
     /// <summary>
-    /// Procedural animator for the Ashen Hunter: running stride bob, tattered cloak sway,
-    /// greatsword slash arc, crossbow recoil, dodge-roll flip, and Crimson Flask heal kneel.
+    /// Full articulated procedural animator for the Ashen Hunter:
+    /// two-legged running stride, armored arm swing, greatsword overhead/sweep combo,
+    /// crossbow aim & recoil, dodge-roll tuck flip, fluttering cloak + dual scarf ribbons,
+    /// and Crimson Flask kneel.
     /// </summary>
     public class HunterProceduralAnimator : MonoBehaviour
     {
         [SerializeField] private PlayerController playerController;
         [SerializeField] private Transform bodyPivot;
+        [SerializeField] private Transform leftLegPivot;
+        [SerializeField] private Transform rightLegPivot;
         [SerializeField] private Transform swordPivot;
         [SerializeField] private Transform cloakPivot;
+        [SerializeField] private Transform scarfLeftPivot;
+        [SerializeField] private Transform scarfRightPivot;
         [SerializeField] private Transform crossbowPivot;
         [SerializeField] private Renderer[] armorRenderers;
 
@@ -24,6 +30,7 @@ namespace NemesisProtocol.Player
         private float dodgeTimer;
         private float rangedRecoil;
         private float hitFlash;
+        private float runCycle;
         private MaterialPropertyBlock mpb;
 
         private void Awake()
@@ -41,35 +48,32 @@ namespace NemesisProtocol.Player
 
         private void OnEnable()
         {
-            CombatEvents.OnPlayerAttacked += HandleAttacked;
-            CombatEvents.OnPlayerDodged += HandleDodged;
+            if (playerController != null)
+            {
+                playerController.OnAttacked += HandleAttacked;
+                playerController.OnDodged += HandleDodged;
+            }
             CombatEvents.OnPlayerDamaged += HandleDamaged;
         }
 
         private void OnDisable()
         {
-            CombatEvents.OnPlayerAttacked -= HandleAttacked;
-            CombatEvents.OnPlayerDodged -= HandleDodged;
+            if (playerController != null)
+            {
+                playerController.OnAttacked -= HandleAttacked;
+                playerController.OnDodged -= HandleDodged;
+            }
             CombatEvents.OnPlayerDamaged -= HandleDamaged;
         }
 
         private void HandleAttacked(bool isRanged)
         {
-            if (isRanged)
-                rangedRecoil = 1f;
-            else
-                meleeTimer = 0.42f;
+            if (isRanged) rangedRecoil = 1f;
+            else meleeTimer = 0.42f;
         }
 
-        private void HandleDodged(DodgeDirection dir)
-        {
-            dodgeTimer = 0.35f;
-        }
-
-        private void HandleDamaged(float amount)
-        {
-            hitFlash = 1f;
-        }
+        private void HandleDodged(DodgeDirection dir) => dodgeTimer = 0.35f;
+        private void HandleDamaged(float amount) => hitFlash = 1f;
 
         private void Update()
         {
@@ -77,13 +81,26 @@ namespace NemesisProtocol.Player
             float t = Time.time;
 
             PlayerCombatState state = playerController != null ? playerController.CurrentState : PlayerCombatState.Idle;
+            bool isMoving = state == PlayerCombatState.Moving;
 
             if (meleeTimer > 0f) meleeTimer = Mathf.Max(0f, meleeTimer - dt);
             if (dodgeTimer > 0f) dodgeTimer = Mathf.Max(0f, dodgeTimer - dt);
             rangedRecoil = Mathf.MoveTowards(rangedRecoil, 0f, dt * 6f);
             hitFlash = Mathf.MoveTowards(hitFlash, 0f, dt * 5f);
 
-            // Body motion: bob on run, spin on dodge, kneel on heal
+            runCycle += dt * (isMoving ? 11.5f : 1.5f);
+
+            // Articulated two-legged stride
+            if (leftLegPivot != null && rightLegPivot != null)
+            {
+                float swing = isMoving ? Mathf.Sin(runCycle) * 38f : 0f;
+                if (dodgeTimer > 0f) swing = 45f;
+                else if (state == PlayerCombatState.Healing) swing = 32f;
+
+                leftLegPivot.localRotation = Quaternion.Slerp(leftLegPivot.localRotation, Quaternion.Euler(swing, 0f, 0f), dt * 16f);
+                rightLegPivot.localRotation = Quaternion.Slerp(rightLegPivot.localRotation, Quaternion.Euler(-swing, 0f, 0f), dt * 16f);
+            }
+
             if (bodyPivot != null)
             {
                 Vector3 pos = baseBodyPos;
@@ -93,17 +110,17 @@ namespace NemesisProtocol.Player
                 {
                     float p = 1f - dodgeTimer / 0.35f;
                     rot = Quaternion.Euler(p * 360f, 0f, 0f);
-                    pos.y -= Mathf.Sin(p * Mathf.PI) * 0.35f;
+                    pos.y -= Mathf.Sin(p * Mathf.PI) * 0.38f;
                 }
-                else if (state == PlayerCombatState.Moving)
+                else if (isMoving)
                 {
-                    pos.y += Mathf.Abs(Mathf.Sin(t * 11f)) * 0.1f;
-                    rot = Quaternion.Euler(10f, 0f, Mathf.Sin(t * 5.5f) * 4f);
+                    pos.y += Mathf.Abs(Mathf.Sin(runCycle)) * 0.11f;
+                    rot = Quaternion.Euler(12f, 0f, Mathf.Sin(runCycle) * 4.5f);
                 }
                 else if (state == PlayerCombatState.Healing)
                 {
-                    pos.y -= 0.28f;
-                    rot = Quaternion.Euler(18f, 0f, 0f);
+                    pos.y -= 0.30f;
+                    rot = Quaternion.Euler(20f, 0f, 0f);
                 }
                 else
                 {
@@ -114,7 +131,6 @@ namespace NemesisProtocol.Player
                 bodyPivot.localRotation = dodgeTimer > 0f ? rot : Quaternion.Slerp(bodyPivot.localRotation, rot, dt * 12f);
             }
 
-            // Greatsword swing arc
             if (swordPivot != null)
             {
                 Quaternion target = baseSwordRot;
@@ -122,32 +138,31 @@ namespace NemesisProtocol.Player
                 {
                     float p = 1f - meleeTimer / 0.42f;
                     float swing = p < 0.25f
-                        ? Mathf.Lerp(0f, -65f, p / 0.25f)
-                        : Mathf.Lerp(-65f, 115f, Mathf.SmoothStep(0f, 1f, (p - 0.25f) / 0.75f));
-                    target = baseSwordRot * Quaternion.Euler(15f, swing, -25f * Mathf.Sin(p * Mathf.PI));
+                        ? Mathf.Lerp(0f, -72f, p / 0.25f)
+                        : Mathf.Lerp(-72f, 128f, Mathf.SmoothStep(0f, 1f, (p - 0.25f) / 0.75f));
+                    target = baseSwordRot * Quaternion.Euler(18f, swing, -28f * Mathf.Sin(p * Mathf.PI));
                 }
-                swordPivot.localRotation = Quaternion.Slerp(swordPivot.localRotation, target, dt * 22f);
+                swordPivot.localRotation = Quaternion.Slerp(swordPivot.localRotation, target, dt * 24f);
             }
 
-            // Crossbow recoil
             if (crossbowPivot != null)
             {
-                Vector3 targetPos = baseCrossbowPos - Vector3.forward * (rangedRecoil * 0.28f);
-                crossbowPivot.localPosition = Vector3.Lerp(crossbowPivot.localPosition, targetPos, dt * 18f);
+                Vector3 targetPos = baseCrossbowPos - Vector3.forward * (rangedRecoil * 0.32f);
+                crossbowPivot.localPosition = Vector3.Lerp(crossbowPivot.localPosition, targetPos, dt * 20f);
             }
 
-            // Cloak sway
+            float flutter = isMoving ? 34f + Mathf.Sin(t * 15f) * 12f : 12f + Mathf.Sin(t * 3.2f) * 6f;
+            if (dodgeTimer > 0f) flutter = 52f;
             if (cloakPivot != null)
-            {
-                float flutter = state == PlayerCombatState.Moving ? 28f + Mathf.Sin(t * 14f) * 10f : 8f + Mathf.Sin(t * 2.8f) * 5f;
-                if (dodgeTimer > 0f) flutter = 45f;
                 cloakPivot.localRotation = Quaternion.Slerp(cloakPivot.localRotation, baseCloakRot * Quaternion.Euler(flutter, 0f, 0f), dt * 10f);
-            }
+            if (scarfLeftPivot != null)
+                scarfLeftPivot.localRotation = Quaternion.Slerp(scarfLeftPivot.localRotation, Quaternion.Euler(flutter * 0.65f, -14f + Mathf.Sin(t * 6f) * 14f, 0f), dt * 10f);
+            if (scarfRightPivot != null)
+                scarfRightPivot.localRotation = Quaternion.Slerp(scarfRightPivot.localRotation, Quaternion.Euler(flutter * 0.55f, 14f + Mathf.Cos(t * 5.2f) * 14f, 0f), dt * 10f);
 
-            // Brief crimson flash on taking damage
             if (armorRenderers != null && hitFlash > 0.01f)
             {
-                Color flash = Color.Lerp(Color.white, new Color(2.2f, 0.35f, 0.35f), hitFlash);
+                Color flash = Color.Lerp(Color.white, new Color(2.4f, 0.35f, 0.35f), hitFlash);
                 for (int i = 0; i < armorRenderers.Length; i++)
                 {
                     if (armorRenderers[i] == null) continue;
@@ -159,10 +174,7 @@ namespace NemesisProtocol.Player
             else if (armorRenderers != null)
             {
                 for (int i = 0; i < armorRenderers.Length; i++)
-                {
-                    if (armorRenderers[i] == null) continue;
-                    armorRenderers[i].SetPropertyBlock(null);
-                }
+                    if (armorRenderers[i] != null) armorRenderers[i].SetPropertyBlock(null);
             }
         }
     }

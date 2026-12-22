@@ -18,10 +18,14 @@ namespace NemesisProtocol.Core
         [SerializeField] private Transform playerTransform;
         [SerializeField] private Transform bossTransform;
         [SerializeField] private SimpleFollowCamera followCamera;
+        [SerializeField] private Mesh debrisMesh;
+        [SerializeField] private Mesh fissureDecalMesh;
+        [SerializeField] private Material debrisMaterial;
 
         private Material additiveParticleMat;
         private Material ringMaterial;
         private Material slashArcMaterial;
+        private Material fissureMaterial;
         private Texture2D softGlowTex;
         private Mesh discMesh;
         private Mesh slashArcMesh;
@@ -78,6 +82,7 @@ namespace NemesisProtocol.Core
             if (additiveParticleMat != null) Destroy(additiveParticleMat);
             if (ringMaterial != null) Destroy(ringMaterial);
             if (slashArcMaterial != null) Destroy(slashArcMaterial);
+            if (fissureMaterial != null) Destroy(fissureMaterial);
             if (discMesh != null) Destroy(discMesh);
             if (slashArcMesh != null) Destroy(slashArcMesh);
         }
@@ -103,26 +108,21 @@ namespace NemesisProtocol.Core
             softGlowTex.SetPixels(pixels);
             softGlowTex.Apply();
 
-            Shader particleShader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
+            Shader particleShader = Shader.Find("NemesisProtocol/SoftParticle");
             if (particleShader == null)
-                particleShader = Shader.Find("Particles/Standard Unlit");
+                particleShader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
             if (particleShader == null)
                 particleShader = Shader.Find("Sprites/Default");
 
             additiveParticleMat = new Material(particleShader);
-            additiveParticleMat.mainTexture = softGlowTex;
-            if (additiveParticleMat.HasProperty("_BaseMap"))
-                additiveParticleMat.SetTexture("_BaseMap", softGlowTex);
             if (additiveParticleMat.HasProperty("_BaseColor"))
                 additiveParticleMat.SetColor("_BaseColor", Color.white);
-            if (additiveParticleMat.HasProperty("_Surface"))
-                additiveParticleMat.SetFloat("_Surface", 1f); // Transparent
-            if (additiveParticleMat.HasProperty("_Blend"))
-                additiveParticleMat.SetFloat("_Blend", 2f); // Additive
-            additiveParticleMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            additiveParticleMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.One);
-            additiveParticleMat.SetInt("_ZWrite", 0);
-            additiveParticleMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            if (additiveParticleMat.HasProperty("_Softness"))
+                additiveParticleMat.SetFloat("_Softness", 2.2f);
+            if (additiveParticleMat.HasProperty("_SrcBlend"))
+                additiveParticleMat.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (additiveParticleMat.HasProperty("_DstBlend"))
+                additiveParticleMat.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.One);
             additiveParticleMat.renderQueue = 3000;
 
             ringMaterial = new Material(particleShader);
@@ -139,6 +139,65 @@ namespace NemesisProtocol.Core
             Shader slashShader = Shader.Find("NemesisProtocol/SlashArc");
             if (slashShader == null) slashShader = particleShader;
             slashArcMaterial = new Material(slashShader);
+
+            Shader fissureShader = Shader.Find("NemesisProtocol/CrackedFissure");
+            if (fissureShader == null) fissureShader = particleShader;
+            fissureMaterial = new Material(fissureShader);
+        }
+
+        public void SpawnFissureAndDebris(Vector3 position, float radius, Color color, int debrisCount = 12)
+        {
+            if (fissureDecalMesh != null && fissureMaterial != null)
+            {
+                GameObject decal = new GameObject("VFX_CrackedFissure");
+                decal.transform.position = new Vector3(position.x, 0.08f, position.z);
+                decal.transform.rotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
+                decal.AddComponent<MeshFilter>().sharedMesh = fissureDecalMesh;
+                MeshRenderer mr = decal.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = fissureMaterial;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                StartCoroutine(AnimateFissure(decal, mr, radius, color, 2.2f));
+            }
+
+            if (debrisMesh != null && debrisMaterial != null)
+            {
+                for (int i = 0; i < debrisCount; i++)
+                {
+                    float a = Random.Range(0f, Mathf.PI * 2f);
+                    float dist = Random.Range(0.8f, radius * 0.65f);
+                    Vector3 spawn = new Vector3(position.x + Mathf.Cos(a) * dist, 0.35f, position.z + Mathf.Sin(a) * dist);
+                    GameObject rock = new GameObject("VFX_Debris");
+                    rock.transform.position = spawn;
+                    rock.transform.rotation = Random.rotation;
+                    rock.transform.localScale = Vector3.one * Random.Range(0.45f, 1.15f);
+                    rock.AddComponent<MeshFilter>().sharedMesh = debrisMesh;
+                    rock.AddComponent<MeshRenderer>().sharedMaterial = debrisMaterial;
+                    Rigidbody rb = rock.AddComponent<Rigidbody>();
+                    rb.linearVelocity = new Vector3(Mathf.Cos(a) * Random.Range(2f, 7f), Random.Range(6f, 13f), Mathf.Sin(a) * Random.Range(2f, 7f));
+                    rb.angularVelocity = Random.insideUnitSphere * 8f;
+                    Destroy(rock, Random.Range(1.1f, 1.8f));
+                }
+            }
+        }
+
+        private IEnumerator AnimateFissure(GameObject go, MeshRenderer mr, float radius, Color color, float duration)
+        {
+            MaterialPropertyBlock mpb = new MaterialPropertyBlock();
+            int colorId = Shader.PropertyToID("_BaseColor");
+            float elapsed = 0f;
+            while (elapsed < duration && go != null)
+            {
+                float t = elapsed / duration;
+                float expand = Mathf.Lerp(0.35f, radius, 1f - Mathf.Pow(1f - Mathf.Min(1f, t * 4f), 3f));
+                go.transform.localScale = new Vector3(expand, 1f, expand);
+                Color c = color * 1.45f;
+                c.a = Mathf.Clamp01(1f - Mathf.Pow(t, 1.6f));
+                mpb.SetColor(colorId, c);
+                mr.SetPropertyBlock(mpb);
+                elapsed += Time.deltaTime;
+                yield return null;
+            }
+            if (go != null) Destroy(go);
         }
 
         private static Mesh CreateSlashArcMesh(int segments, float arcDegrees, float innerRadius, float outerRadius)
@@ -347,8 +406,9 @@ namespace NemesisProtocol.Core
         public void PlayShockwave(Vector3 position, float radius, Color color)
         {
             SpawnShockwaveRing(new Vector3(position.x, 0.16f, position.z), radius * 1.4f, color, 0.55f);
-            SpawnBurst(new Vector3(position.x, 0.6f, position.z), color, 38, 15f, 0.7f, 0.55f, riseUpward: true);
-            TriggerCameraShake(0.6f, 0.35f);
+            SpawnFissureAndDebris(position, radius * 1.15f, color, 14);
+            SpawnBurst(new Vector3(position.x, 0.6f, position.z), color, 42, 16f, 0.75f, 0.6f, riseUpward: true);
+            TriggerCameraShake(0.65f, 0.35f);
         }
 
         public void PlayAegisReflect(Vector3 position)
@@ -486,7 +546,7 @@ namespace NemesisProtocol.Core
                 float scale = Mathf.Lerp(0.4f, maxRadius, eased);
                 go.transform.localScale = new Vector3(scale, 1f, scale);
 
-                Color c = color * 2.2f;
+                Color c = color * 1.45f;
                 c.a = Mathf.Clamp01(1f - t);
                 mpb.SetColor(colorId, c);
                 mpb.SetColor(legacyColorId, c);

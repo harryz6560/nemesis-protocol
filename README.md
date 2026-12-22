@@ -9,6 +9,13 @@ Built with **Unity 6 (URP, C# / .NET Standard 2.1)** and **ML-Agents**, with zer
 
 ---
 
+## In-Game Gameplay
+
+![Nemesis Protocol — Live In-Game Screenshot](docs/gameplay_screenshot.jpg)
+*Actual Unity 6 gameplay: **Vexarion (DNA Gen 104)** with active **Obsidian Armor (89%)**, radial ground fissure crack & flying stone debris, flickering ember braziers, glowing rune rings, and **The Ashen Hunter**.*
+
+---
+
 ## What It Is
 
 **Nemesis Protocol** pits you—**The Ashen Hunter**—against **Vexarion, The Adaptive Wyrm** inside a 90m ruined stone amphitheater. Rather than fighting a fixed pattern script, Vexarion continuously tracks your habits over a rolling 30-second window (directional dodge bias, ranged spam, melee greed, engagement distance, and healing thresholds) and adapts both its **combat decisions** and its **body**.
@@ -33,8 +40,8 @@ Built with **Unity 6 (URP, C# / .NET Standard 2.1)** and **ML-Agents**, with zer
 - **Hybrid AI Brain (`BossAgent.cs` + `OnlineAdapter.cs`)** — Combines an exported **Unity Inference / Sentis `.onnx` PPO policy** (`VexarionDragon.onnx`, 28 observations → 2 continuous move + 6 discrete actions) with a pure-C# online policy-gradient adapter (`OnlineAdapter`) that evolves weights and feint delays between rounds. Falls back cleanly to a built-in habit-reading heuristic AI when no model is attached.
 - **Shareable Boss DNA (`BossDNAPersistence.cs`)** — Automatically persists evolved DNA to `vexarion_dna.bin` and encodes/decodes GZip + Base64 **`NEMS-`** share codes so you can copy/paste mutated dragons with friends.
 - **Neural Telemetry HUD (`[TAB]`)** — Displays live Softmax action probabilities, 3 mutation gauges, top detected player habit, DNA export/import controls, and drives the **Ground Prediction Heatmap** shader directly on the Colosseum floor.
-- **Procedural Dark-Fantasy Vertical Slice** — Custom URP HLSL shaders (`ArenaHeatmap`, `DragonObsidian`, `NightStormSkybox`, `ObsidianAegisShield`, `SlashArc`), procedurally sculpted meshes (with real `Mut_ObsidianSpikes` and `Mut_ChestFissureVent` blendshapes) and PBR textures, Bloom/ACES/Vignette post-processing, procedural slash-arc VFX, hitstop, screen shake, flickering ember braziers, and synthesized SFX + dynamic boss drone.
-- **Full Combat Loop** — Stamina-based dodge-rolls with i-frames, Runed Greatsword combo swings, Arcane Wrist-Crossbow, 3 Crimson Flasks per round, title screen, and pause menu (`ESC`).
+- **Procedural Dark-Fantasy Vertical Slice** — Custom URP HLSL shaders (`ArenaHeatmap`, `DragonObsidian`, `NightStormSkybox`, `ObsidianAegisShield`, `SlashArc`, `CrackedFissure`, `SoftParticle`), procedurally sculpted articulated dragon & hunter meshes (with real `Mut_ObsidianSpikes` and `Mut_ChestFissureVent` blendshapes), PBR scale/wing/blade/stone maps, Bloom/ACES/Vignette post-processing, mesh slash arcs, ground crack fissures with flying debris, cyan breath mist, hitstop, screen shake, flickering ember braziers, and synthesized SFX + dynamic boss drone.
+- **Full Combat Loop** — Stamina-based dodge-rolls with i-frames, Runed Greatsword swings, Arcane Wrist-Crossbow, 3 Crimson Flasks per round, balanced boss attack cooldowns, title screen, and pause menu (`ESC`).
 
 ---
 
@@ -64,6 +71,8 @@ Built with **Unity 6 (URP, C# / .NET Standard 2.1)** and **ML-Agents**, with zer
 1. Open **`File → Build Profiles`**.
 2. Ensure **only** `Assets/_Project/Scenes/Colosseum.unity` is checked (at index `0`).
 3. Select **Windows** and click **Build** into a folder outside `Assets/` (e.g. `Builds/Windows/`).
+
+> **Distribution tip:** Standalone builds are excluded from Git via `.gitignore` (`Builds/`). To let others play without building from source, zip the output folder (`NemesisProtocol-Windows.zip`) and upload it under **GitHub → Releases** (or itch.io).
 
 ---
 
@@ -99,11 +108,12 @@ Assets/_Project/
 │   ├── Core/                # CombatContracts, HealthComponent, Hitbox, Projectile, VFX, Audio, Camera
 │   ├── Player/              # PlayerController, HunterProceduralAnimator, TrainingDummyBot
 │   └── UI/                  # CombatHUD, TelemetryHUD, GameFlowManager
-└── Shaders/                 # ArenaHeatmap, DragonObsidian, NightStormSkybox, ObsidianAegisShield, SlashArc
+└── Shaders/                 # ArenaHeatmap, DragonObsidian, NightStormSkybox, ObsidianAegisShield, SlashArc, CrackedFissure, SoftParticle
 training/
 ├── boss_config.yaml         # PPO hyperparameters
 └── train_vexarion.ps1       # One-command Python 3.10 venv + trainer launcher
 docs/
+├── gameplay_screenshot.jpg  # Actual Unity 6 gameplay screenshot
 ├── showcase_colosseum.jpg   # Key art showcase
 └── showcase_mutations.jpg   # Adaptive mutations showcase
 ```
